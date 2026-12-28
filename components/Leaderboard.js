@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BadgeCheck, BriefcaseBusiness, Crown, Eye, Flame, Heart, Instagram,
   MousePointerClick, Package, Palette, Rocket, Search, Share2, Sparkles, Swords, Trophy, X, Zap } from 'lucide-react';
+import { LiveCount } from './Presence';
 import { api, compact } from '@/lib/client';
 import { useMoney } from '@/lib/currency';
 
@@ -119,7 +120,7 @@ export default function Leaderboard({ rankings, categories, loading, error, onRe
         <div className="board-title">
           <Trophy className="cup" fill="#ffce23" strokeWidth={2.3}/>
           <h2 className="display">Leaderboard</h2>
-          {!error && !loading && <span className="live"><i/>Live</span>}
+          {!error && !loading && <LiveCount/>}
         </div>
         <div className="searchbox">
           <Search size={19} strokeWidth={2.6} />

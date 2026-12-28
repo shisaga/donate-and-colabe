@@ -445,6 +445,7 @@ async function initialize(db) {
       ensureIndex('users', { email: 1 }, { unique: true, name: 'ptt_email_unique' }),
       ensureIndex('sessions', { token: 1 }, { unique: true }),
       ensureIndex('sessions', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      ensureIndex('presence', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
       ensureIndex('limits', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
       ensureIndex('payments', { status: 1, creditedAt: 1 }),
       ensureIndex('payments', { userId: 1, status: 1 }),
@@ -545,6 +546,32 @@ async function handler(request, context) {
     if (method === 'POST' && ['/auth/login', '/auth/register'].includes(path)) {
       const ip = (request.headers.get('x-real-ip') || 'local').split(',')[0];
       if (await rateLimited(db, 'login:' + ip, 20)) return json({ error: 'Try again in a minute.' }, 429);
+    }
+
+    if (path === '/presence' && method === 'POST') {
+      if (request.headers.get('x-ptt-presence') !== '1') return json({ error: 'Invalid request.' }, 400);
+      const presence = db.collection('presence');
+      const now = Date.now();
+      const expiresAt = new Date(now + 60000);
+      // A short-lived, server-issued browser cookie is shared by tabs. Never expose identifiers.
+      const cookie = request.cookies.get('ptt_online')?.value;
+      const known = /^[a-f0-9]{48}$/.test(cookie || '') &&
+        (await presence.updateOne({ _id: cookie }, { $max: { expiresAt } })).matchedCount;
+      const id = known ? cookie : crypto.randomBytes(24).toString('hex');
+      if (!known) {
+        const ip = request.headers.get('x-real-ip');
+        if (ip && await rateLimited(db, 'presence:' + crypto.createHash('sha256').update(ip).digest('hex'), 60)) {
+          return json({ error: 'Try again later.' }, 429);
+        }
+        await presence.insertOne({ _id: id, expiresAt });
+      }
+      // MongoDB TTL cleanup is asynchronous. Exclude expired records immediately.
+      const online = await presence.countDocuments({ expiresAt: { $gt: new Date(now) } });
+      const response = json({ online });
+      response.cookies.set('ptt_online', id, {
+        httpOnly: true, secure: url.protocol === 'https:', sameSite: 'strict', path: '/api/presence', maxAge: 120,
+      });
+      return response;
     }
 
     if (path === '/cron/updates' && method === 'GET') {

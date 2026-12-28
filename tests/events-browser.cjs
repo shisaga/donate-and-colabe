@@ -43,6 +43,20 @@ async function run(){
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',r=>r.request().url().startsWith(origin+'/') ? r.continue():r.abort());
     await page.goto(origin+'/#events');
+    await page.getByText('Welcome to PayToTrend',{exact:true}).waitFor();
+    await page.waitForFunction(()=>document.querySelector('.live')?.textContent === '1 online');
+    const pulse = () => page.context().request.post(origin+'/api/presence', {headers:{'X-PTT-Presence':'1'}});
+    assert.deepEqual(await (await pulse()).json(),{online:1});
+    const guest=await browser.newContext();
+    assert.equal((await guest.request.post(origin+'/api/presence')).status(),400);
+    assert.deepEqual(await (await guest.request.post(origin+'/api/presence', {headers:{'X-PTT-Presence':'1'}})).json(),{online:2});
+    const cookie=(await guest.cookies()).find(c=>c.name==='ptt_online');
+    assert.ok(cookie.httpOnly);
+    await db.collection('presence').updateOne({_id:cookie.value},{$set:{expiresAt:new Date(0)}});
+    assert.deepEqual(await (await pulse()).json(),{online:1});
+    assert.ok((await db.collection('presence').indexes()).some(i=>i.key.expiresAt && i.expireAfterSeconds===0));
+    await guest.close();
+    console.log('Live visitor count, shared browser, separate guest and expiry passed.');
     await page.locator('button.weekly, .weekly .event-face').first().click();
     await page.locator('.event-results li').first().waitFor();
     assert.deepEqual(await page.locator('.event-results li a').allTextContents(),['Indigo','Mango Studio']);
@@ -52,10 +66,11 @@ async function run(){
     await page.waitForFunction(old=>document.querySelector('.weekly [role=timer]').innerText!==old,first);
     for(const width of [320,360,390,480,768,920,941,980,1024,1141,1440]){
       await page.setViewportSize({width,height:830});
-      const overflow=await page.locator('.event-face,.event-results,.masthead .wrap,.event-title,.event-clock').evaluateAll(
+      const overflow=await page.locator('.event-face,.event-results,.masthead .wrap,.event-title,.event-clock,.board-title,.board-head,.pitch .actions,.welcome-banner').evaluateAll(
         els=>els.filter(el=>el.scrollWidth>el.clientWidth+2||el.getBoundingClientRect().right>innerWidth).map(el=>el.className));
       assert.deepEqual(overflow,[],String(width)+'px '+overflow);
       if(process.env.EVENT_SHOTS && [390,1440].includes(width)){
+        await page.locator('.spotlight').screenshot({path:'.cache/welcome-'+width+'.png'});
         await page.locator('#events').screenshot({path:'.cache/events-'+width+'.png'});
       }
     }

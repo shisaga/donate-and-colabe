@@ -74,11 +74,16 @@ export function Header({ user, onLogin, onLogout, onSubmit, onSaved, onBoard, co
 export function Hero({ onSubmit, onBoard }) {
   const [burst, setBurst] = useState(0);
   return (
-    <section className="spotlight">
+    <section className="spotlight" aria-labelledby="welcome-title">
       <div className="wrap">
         <div className="pitch">
-          <h1 className="display">Get seen.<br/><span>Get trending.</span></h1>
-          <p>Put your profile, startup, or product on the leaderboard. Pay to climb and let fans boost you to <strong>#1.</strong></p>
+          <div className="welcome-banner">
+            <Star size={18} aria-hidden="true" fill="#ffdf38" strokeWidth={2.6}/>
+            Welcome to PayToTrend
+            <Star size={18} aria-hidden="true" fill="#ffdf38" strokeWidth={2.6}/>
+          </div>
+          <h1 id="welcome-title" className="display">Get seen.<br/><span>Get trending.</span></h1>
+          <p><strong>Want more visibility?</strong> List your social handle, profile, product or startup. You and your fans can pay to boost your spot on the leaderboard.</p>
           <div className="actions">
             <button className="action dark" onClick={onSubmit}><Zap fill="currentColor" size={19}/> Add your profile</button>
             <a className="action" href="#leaderboard" onClick={onBoard}>Explore rankings <ArrowDown size={18} strokeWidth={3}/></a>

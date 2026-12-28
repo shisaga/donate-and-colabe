@@ -81,6 +81,15 @@
 }
 .spotlight .wrap { position: relative; display: grid; grid-template-columns: 51% 49%; align-items: center; }
 .pitch { position: relative; z-index: 1; padding: clamp(48px,4.3vw,66px) 0; }
+.welcome-banner {
+  display: inline-flex; align-items: center; gap: 10px; margin: 0 0 24px 3px;
+  background: #63eff8; border: var(--line); box-shadow: 3px 3px var(--ink);
+  padding: 7px 14px; border-radius: 7px; transform: rotate(-2deg);
+  font-size: clamp(13px, 1.14vw, 16px); font-weight: 700; line-height: 1.2;
+  letter-spacing: .04em; text-transform: uppercase;
+}
+.welcome-banner svg:last-child { transform: rotate(18deg); }
+.welcome-banner svg:first-child { transform: rotate(-18deg); }
 .pitch h1 { font-size: min(7.6vw, 103px); line-height: 1.03; word-spacing: .055em; letter-spacing: 0; margin-left: .09em; white-space: nowrap; }
 .pitch h1 span {
   color: #fff; -webkit-text-stroke: .063em var(--ink); paint-order: stroke fill;
@@ -109,10 +118,10 @@
 /* Rankings */
 .board { padding: 52px 0 72px; }
 .board-head { justify-content: space-between; gap: 24px; }
-.board-title { gap: 14px; }
+.board-title { gap: 14px; flex-wrap: wrap; }
 .home h2.display { font-size: clamp(38px, 3.7vw, 52px); }
 .cup { width: 46px; height: 46px; transform: rotate(-12deg); filter: drop-shadow(2px 2px black); }
-.live { display: inline-flex; align-items: center; gap: 7px; background: #b5fa75; border: 2px solid; padding: 4px 10px;
+.live { white-space: nowrap; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 7px; background: #b5fa75; border: 2px solid; padding: 4px 10px;
   border-radius: 30px; font-size: 12px; font-weight: 700; text-transform: uppercase; margin-left: 6px; }
 .live i { background: #12692f; height: 8px; width: 8px; border-radius: 50%; animation: livepulse 2s infinite; }
 .searchbox { width: min(335px, 35%); padding: 0 15px; border: var(--line); gap: 10px; background: #fff; border-radius: 10px; height: 46px; box-shadow: 3px 3px var(--ink); }
@@ -220,7 +229,8 @@
   .currency select { padding-right: 14px; }
   .user-menu { height: 32px; width: 32px; }
   .spotlight .wrap { display: flex; flex-direction: column; }
-  .pitch { padding: 36px 0 0; text-align: center; }
+  .welcome-banner { margin: 0 0 19px; font-size: 12px; padding: 6px 10px; gap: 8px; }
+  .pitch { padding: 31px 0 0; text-align: center; }
   .pitch h1 { font-size: min(15vw, 80px); margin: 0; }
   .pitch p { max-width: 430px; font-size: 16px; margin: 20px auto; }
   .pitch .actions { justify-content: center; gap: 14px; }

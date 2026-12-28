@@ -1,6 +1,7 @@
 import './globals.css';
 import './home.css';
 import './events.css';
+import { Presence } from '@/components/Presence';
 import Script from 'next/script';
 import { Analytics } from '@vercel/analytics/react';
 import { Toaster } from 'sonner';
@@ -25,7 +26,7 @@ export default function RootLayout({ children }) {
         <link rel="preload" href="/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
       </head>
       <body>
-        {children}
+        <Presence>{children}</Presence>
         <Toaster position="top-center" richColors />
         <Analytics />
         <Script src="https://checkout.razorpay.com/v1/checkout.js" strategy="lazyOnload" />
