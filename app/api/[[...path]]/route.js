@@ -1,7 +1,8 @@
 import { readEvents, updateEvent } from '@/lib/events.mjs';
 import { deliverUpdates, unsubscribe } from '@/lib/mail.mjs';
 import { after, NextResponse } from 'next/server';
-import { MongoClient } from 'mongodb';
+import { getDb, resetMongo, isTopologyClosed } from '@/lib/db';
+import { prepareShowcase, publicPage } from '@/lib/showcase.mjs';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import { CURRENCIES, COUNTRY_CURRENCY, BASE_CURRENCY } from '@/lib/money';
@@ -20,11 +21,8 @@ function notifyAfterResponse(db) {
 
 const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const retiredEmail = 'admin@donatecolab.com';
-const publicFields = { _id: 0, contactEmail: 0, socials: 0 };
+const publicFields = { _id: 0, contactEmail: 0, socials: 0, showcase: 0 };
 const isOwner = email => Boolean(adminEmail && email === adminEmail);
-
-const MONGO_URL = process.env.MONGO_URL;
-const DB_NAME = process.env.DB_NAME || 'donate_colab';
 
 const MIN_INCREMENT = 1;                   // no minimum pay — ₹1 is enough to enter or overtake
 const PLATFORM_FEE_PCT = 0;                // no platform fee — pay only the bid
@@ -48,63 +46,6 @@ async function listingQuota(db) {
     freeOpen: remaining > 0,
     nextNumber: Math.min(used + 1, FREE_LISTING_LIMIT),
   };
-}
-
-const mongoOptions = {
-  maxPoolSize: 5,
-  minPoolSize: 0,
-  serverSelectionTimeoutMS: 10000,
-  connectTimeoutMS: 10000,
-};
-
-function isTopologyClosed(err) {
-  const msg = String(err?.message || err?.code || err?.name || '');
-  return /topology is closed/i.test(msg) || err?.name === 'MongoTopologyClosedError';
-}
-
-function resetMongo() {
-  const g = globalThis;
-  const stale = g.__mongoClient;
-  g.__mongoClient = null;
-  g.__mongoConnect = null;
-  if (stale) stale.close().catch(() => {});
-}
-
-async function connectMongo() {
-  const g = globalThis;
-  if (!g.__mongoConnect) {
-    g.__mongoConnect = new MongoClient(MONGO_URL, mongoOptions).connect()
-      .then((connected) => {
-        g.__mongoClient = connected;
-        connected.on('close', () => {
-          if (g.__mongoClient === connected) resetMongo();
-        });
-        return connected;
-      })
-      .catch((err) => {
-        resetMongo();
-        throw err;
-      });
-  }
-  return g.__mongoConnect;
-}
-
-async function getDb() {
-  if (!MONGO_URL) {
-    const err = new Error('Database is not configured');
-    err.status = 503;
-    throw err;
-  }
-  let client;
-  try {
-    client = await connectMongo();
-    await client.db('admin').command({ ping: 1 });
-  } catch {
-    resetMongo();
-    client = await connectMongo();
-    await client.db('admin').command({ ping: 1 });
-  }
-  return client.db(DB_NAME);
 }
 
 /* ------------------------- auth helpers ------------------------- */
@@ -371,7 +312,7 @@ function sortByScore(listings) {
 
 async function rankSnapshot(db, listing) {
   const sameCat = await db.collection('listings')
-    .find({ category: listing.category, status: { $ne: 'REJECTED' } }).toArray();
+    .find({ category: listing.category, status: { $ne: 'REJECTED' } }, { projection: publicFields }).toArray();
   const ranked = sortByScore(await enrichListings(db, sameCat));
   const idx = ranked.findIndex(l => l.id === listing.id);
   const me = ranked[idx] || { score: 0 };
@@ -395,7 +336,7 @@ async function attachRanks(db, listings) {
   const extra = {};
   await Promise.all(cats.map(async (cat) => {
     const sameCat = await db.collection('listings')
-      .find({ category: cat, status: { $ne: 'REJECTED' } }).toArray();
+      .find({ category: cat, status: { $ne: 'REJECTED' } }, { projection: publicFields }).toArray();
     const ranked = sortByScore(await enrichListings(db, sameCat));
     ranked.forEach((item, i) => {
       extra[item.id] = {
@@ -837,6 +778,31 @@ async function handler(request, context) {
       return json({ ok: true, id: listingId, [field]: (listing[field] || 0) + 1 });
     }
 
+    if (pathArr.length === 3 && pathArr[0] === 'listings' && pathArr[2] === 'details') {
+      const slug = pathArr[1];
+      if (method === 'GET') {
+        const listing = await publicPage(db, slug);
+        return listing ? json({ listing }) : json({ error: 'This listing is unavailable.' }, 404);
+      }
+      if (method === 'PATCH') {
+        const user = await currentUser(db, request);
+        if (!user) return json({ error: 'Sign in to edit this page.' }, 401);
+        const filter = { slug, ownerId: user.id, status: 'APPROVED' };
+        const listings = db.collection('listings');
+        const current = await listings.findOne(filter, { projection: { showcase: 1 } });
+        if (!current) return json({ error: 'Only the listing owner can edit this page.' }, 403);
+        if (await rateLimited(db, 'details:' + user.id, 15)) return json({ error: 'Try again in a minute.' }, 429);
+        const input = await request.json();
+        const revision = current.showcase?.revision || 0;
+        const conflict = () => json({ error: 'This page changed. Reload before editing again.' }, 409);
+        if (input?.revision !== revision) return conflict();
+        const showcase = await prepareShowcase(input, current.showcase);
+        const result = await listings.updateOne({ ...filter, _id: current._id,
+          'showcase.revision': revision || { $exists: false } }, { $set: { showcase } });
+        return result.modifiedCount ? json({ showcase }) : conflict();
+      }
+    }
+
     if (path.startsWith('/listings/') && pathArr.length === 2 && method === 'GET') {
       const listing = await db.collection('listings').findOne({ slug: pathArr[1], status: 'APPROVED' }, { projection: publicFields });
       if (!listing) return json({ error: 'Not found' }, 404);
@@ -904,7 +870,7 @@ async function handler(request, context) {
           [type, tagline, description, logo, website, contactEmail, image, network, handle, displayName].some(v => v != null && typeof v !== 'string') ||
           (image && !/^(https?:\/\/|data:image\/(jpeg|png|webp);base64,)/i.test(image)) || (image || '').length > 300000 ||
           (website && /^(?!https?:)[a-z]+:/i.test(website))) return json({ error: 'Invalid profile details.' }, 400);
-      const existing = await db.collection('listings').findOne({ ownerId: user.id, category, status: { $ne: 'REJECTED' } });
+      const existing = await db.collection('listings').findOne({ ownerId: user.id, category, status: { $ne: 'REJECTED' } }, { projection: publicFields });
       if (existing) {
         const ranked = await rankedCategory(db, category);
         const mine = ranked.find(l => l.id === existing.id) || { ...existing, rank: null };
@@ -919,12 +885,13 @@ async function handler(request, context) {
           quota,
         }, 402);
       }
+      const showcase = body.showcase ? await prepareShowcase(body.showcase) : undefined;
       const cleanHandle = String(handle || name || '').replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/\/.*$/, '');
       const listing = {
-        id: uuidv4(), type, name, slug: slugify(name),
+        id: uuidv4(), type, name, slug: slugify(name), ...(showcase && { showcase }),
         displayName: displayName || name,
         tagline: tagline || '', description: description || tagline || '',
-        logo: logo || '🔥', website: website || (cleanHandle ? `https://instagram.com/${cleanHandle}` : ''),
+        logo: logo || '🔥', website: website || ((!network || network === 'instagram') && cleanHandle ? `https://instagram.com/${cleanHandle}` : ''),
         image: image || '',
         network: network || 'instagram',
         handle: cleanHandle,
@@ -947,7 +914,7 @@ async function handler(request, context) {
       const quote = await quoteChallenge(db, { category, listingId: listing.id, targetRank: 1 });
       return json({
         listing: {
-          ...listing,
+          ...listing, showcase: undefined,
           raised: 0,
           score: 0,
           newRank: snap.rank,
@@ -1006,7 +973,7 @@ async function handler(request, context) {
       if (!user) return json({ error: 'LOGIN_REQUIRED' }, 401);
       const { listingId, message } = await request.json();
       if (typeof listingId !== 'string') return json({ error: 'Invalid listing.' }, 400);
-      const listing = await db.collection('listings').findOne({ id: listingId }, { projection: { _id: 0 } });
+      const listing = await db.collection('listings').findOne({ id: listingId }, { projection: { _id: 0, showcase: 0 } });
       if (!listing) return json({ error: 'listing not found' }, 404);
       await db.collection('connect_requests').insertOne({
         id: uuidv4(), listingId, listingName: listing.name, userId: user.id,
@@ -1029,7 +996,7 @@ async function handler(request, context) {
     if (path === '/me/listings' && method === 'GET') {
       const user = await currentUser(db, request);
       if (!user) return json({ error: 'Unauthorized' }, 401);
-      const listings = await db.collection('listings').find({ ownerId: user.id }, { projection: { _id: 0 } }).toArray();
+      const listings = await db.collection('listings').find({ ownerId: user.id }, { projection: { _id: 0, showcase: 0 } }).toArray();
       const enriched = await attachRanks(db, await enrichListings(db, listings));
       const withStats = enriched.map(l => {
         const views = l.views || 0;
@@ -1107,7 +1074,7 @@ async function handler(request, context) {
         const charityGiven = charityAgg[0]?.total || 0;
         const recent = await db.collection('contributions')
           .find({}, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(15).toArray();
-        const topRaw = await db.collection('listings').find({}, { projection: { _id: 0 } })
+        const topRaw = await db.collection('listings').find({}, { projection: { _id: 0, showcase: 0 } })
           .sort({ totalRaised: -1 }).limit(8).toArray();
         const top = await enrichListings(db, topRaw);
         return json({
@@ -1120,7 +1087,7 @@ async function handler(request, context) {
       if (path === '/admin/listings' && method === 'GET') {
         const status = url.searchParams.get('status');
         const q = status && status !== 'all' ? { status } : {};
-        const raw = await db.collection('listings').find(q, { projection: { _id: 0 } })
+        const raw = await db.collection('listings').find(q, { projection: { _id: 0, showcase: 0 } })
           .sort({ totalRaised: -1 }).limit(200).toArray();
         return json({ listings: await enrichListings(db, raw) });
       }
@@ -1135,7 +1102,7 @@ async function handler(request, context) {
         if (typeof body.featured === 'boolean') set.featured = body.featured;
         if (!Object.keys(set).length) return json({ error: 'nothing to update' }, 400);
         await db.collection('listings').updateOne({ id }, { $set: set });
-        const listing = await db.collection('listings').findOne({ id }, { projection: { _id: 0 } });
+        const listing = await db.collection('listings').findOne({ id }, { projection: { _id: 0, showcase: 0 } });
         return json({ listing });
       }
 
@@ -1178,7 +1145,7 @@ async function handler(request, context) {
 
 
       if (path === '/admin/payouts' && method === 'GET') {
-        const raw = await db.collection('listings').find({ totalRaised: { $gt: 0 } }, { projection: { _id: 0 } })
+        const raw = await db.collection('listings').find({ totalRaised: { $gt: 0 } }, { projection: { _id: 0, showcase: 0 } })
           .sort({ totalRaised: -1 }).limit(200).toArray();
         const enriched = await enrichListings(db, raw);
         const rows = enriched.map(l => ({

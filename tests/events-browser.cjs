@@ -44,7 +44,7 @@ async function run(){
     await page.route('**/*',r=>r.request().url().startsWith(origin+'/') ? r.continue():r.abort());
     await page.goto(origin+'/#events');
     await page.getByText('Welcome to PayToTrend',{exact:true}).waitFor();
-    await page.waitForFunction(()=>document.querySelector('.live')?.textContent === '1 online');
+    await page.waitForFunction(()=>document.querySelector('.live span')?.textContent === '1');
     const pulse = () => page.context().request.post(origin+'/api/presence', {headers:{'X-PTT-Presence':'1'}});
     assert.deepEqual(await (await pulse()).json(),{online:1});
     const guest=await browser.newContext();

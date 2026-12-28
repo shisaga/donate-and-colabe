@@ -42,11 +42,13 @@ export function Presence({ children }) {
   return <Online.Provider value={count}>{children}</Online.Provider>;
 }
 
+const compactCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+
 export function LiveCount() {
   const count = useContext(Online);
   return (
     <span className="live" title="Browsers active in the past minute, including guests">
-      <i aria-hidden="true"/>{count == null ? 'Live' : count.toLocaleString('en-IN') + ' online'}
+      Live{count != null && <><i aria-hidden="true"/><span>{compactCount.format(count)}</span></>}
     </span>
   );
 }

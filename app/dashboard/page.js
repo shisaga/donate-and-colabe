@@ -9,6 +9,7 @@ import AuthModal from '@/components/AuthModal';
 import InvestModal from '@/components/InvestModal';
 import AddBalanceModal from '@/components/AddBalanceModal';
 import { api, compact, holdTime, useAuth } from '@/lib/client';
+import { profileLink } from '@/lib/profile-link';
 import { useMoney } from '@/lib/currency';
 import { toast } from 'sonner';
 
@@ -78,8 +79,8 @@ function BalanceStrip({ balance, onAdd }) {
 function MyListingCard({ l, money, onPay }) {
   const isTop3 = l.rank <= 3;
   const color  = COLORS[(Math.max(0, (l.rank || 1) - 1)) % COLORS.length];
+  const href = profileLink(l);
   const visit  = () => {
-    const href = l.website || (l.handle ? `https://instagram.com/${l.handle}` : '');
     if (href) window.open(href, '_blank', 'noreferrer');
   };
 
@@ -146,7 +147,9 @@ function MyListingCard({ l, money, onPay }) {
             <Flame size={14} strokeWidth={3} />
             {l.rank === 1 ? 'Pay to defend #1' : 'Pay to take #1'}
           </button>
-          {l.website || l.handle ? (
+          {l.status === 'APPROVED' && l.slug && <a className="brut-btn px-4 py-2 bg-[#63eff8] text-sm text-center"
+            href={'/p/' + encodeURIComponent(l.slug) + '?edit=1'}>Edit page &amp; photos</a>}
+          {href ? (
             <button
               onClick={visit}
               className="brut-btn px-4 py-2 bg-white text-sm inline-flex items-center justify-center gap-1"

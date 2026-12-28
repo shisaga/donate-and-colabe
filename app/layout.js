@@ -1,6 +1,7 @@
 import './globals.css';
 import './home.css';
 import './events.css';
+import './listing.css';
 import { Presence } from '@/components/Presence';
 import Script from 'next/script';
 import { Analytics } from '@vercel/analytics/react';

@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BadgeCheck, BriefcaseBusiness, Crown, Eye, Flame, Heart, Instagram,
   MousePointerClick, Package, Palette, Rocket, Search, Share2, Sparkles, Swords, Trophy, X, Zap } from 'lucide-react';
+import ListingDialog from './ListingDetails';
+import { profileLink } from '@/lib/profile-link';
 import { LiveCount } from './Presence';
 import { api, compact } from '@/lib/client';
 import { useMoney } from '@/lib/currency';
@@ -17,17 +19,6 @@ const examples = [
 
 const seen = new Set();
 
-function profileLink(item) {
-  const social = !item.network || item.network === 'instagram';
-  const href = social && (!item.website || /^@?[a-zA-Z0-9._]+$/.test(item.website)) && item.handle
-    ? 'https://instagram.com/' + item.handle : item.website;
-  if (!href) return null;
-  try {
-    const url = new URL(/^https?:\/\//i.test(href) ? href : 'https://' + href);
-    return url.href;
-  } catch { return null; }
-}
-
 export function Avatar({ listing }) {
   const [failed, setFailed] = useState(false);
   const Icon = icons[listing.category] || Sparkles;
@@ -40,7 +31,7 @@ export function Avatar({ listing }) {
   );
 }
 
-function Row({ item, mine, saved, onSave, onBoost, onCompete, onShare }) {
+function Row({ item, onDetails, mine, saved, onSave, onBoost, onCompete, onShare }) {
   const { money } = useMoney();
   const ref = useRef(null);
   const link = profileLink(item);
@@ -63,11 +54,13 @@ function Row({ item, mine, saved, onSave, onBoost, onCompete, onShare }) {
       </div>
       <Avatar listing={item}/>
       <div className="identity">
-        <h3>{item.name}{item.verified && <BadgeCheck aria-label="Verified" size={18} fill="#63eff8"/>}</h3>
+        <h3>{item.slug && !item.example ? <button className="detail-name" aria-haspopup="dialog"
+          onClick={()=>onDetails(item)}>{item.name}</button> : item.name}{item.verified && <BadgeCheck aria-label="Verified" size={18} fill="#63eff8"/>}</h3>
         <p>{[item.displayName !== item.name && item.displayName, item.tagline].filter(Boolean).join(' · ')}</p>
         <div className="meta">
           <b>{item.category}</b>
           {!item.example && <>
+            {item.slug && <button className="detail-trigger" aria-haspopup="dialog" onClick={()=>onDetails(item)}>View details</button>}
             <span><Eye size={14}/> {compact(item.views)} views</span>
             <span><MousePointerClick size={14}/> {compact(item.clicks)} clicks</span>
             {link && <a href={link} target="_blank" rel="noopener noreferrer"
@@ -103,6 +96,7 @@ function Row({ item, mine, saved, onSave, onBoost, onCompete, onShare }) {
 
 export default function Leaderboard({ rankings, categories, loading, error, onRetry, user, saved,
   filter, onFilter, onSubmit, onSave, onBoost, onCompete, onShare }) {
+  const [selected,setSelected] = useState(null);
   const [preview, setPreview] = useState(false);
   const { category, query } = filter;
   const needle = query.trim().toLowerCase().replace(/^@/, '');
@@ -116,6 +110,7 @@ export default function Leaderboard({ rankings, categories, loading, error, onRe
   const tabs = [{ id: 'all', name: 'All' }, ...categories];
   return (
     <section id="leaderboard" className="wrap board">
+      {selected && <ListingDialog item={selected} close={()=>setSelected(null)}/>}
       <div className="board-head">
         <div className="board-title">
           <Trophy className="cup" fill="#ffce23" strokeWidth={2.3}/>
@@ -162,7 +157,7 @@ export default function Leaderboard({ rankings, categories, loading, error, onRe
       )}
       {showPreview && <div className="notice">Example rankings · Sample data <button onClick={() => setPreview(false)}>Close example</button></div>}
       <div className="rows">
-        {(showPreview ? examples : filtered).map(item => <Row key={item.id}
+        {(showPreview ? examples : filtered).map(item => <Row onDetails={setSelected} key={item.id}
           item={byCategory ? { ...item, rank: item.categoryRank, change: item.categoryChange } : item}
           mine={!!user && user.id === item.ownerId} saved={saved.includes(item.id)}
           onSave={onSave} onShare={onShare} onBoost={onBoost} onCompete={onCompete}/>)}

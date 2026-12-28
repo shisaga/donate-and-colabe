@@ -8,6 +8,7 @@ import Leaderboard, { Avatar } from '@/components/Leaderboard';
 import Events from '@/components/Events';
 import AuthModal from '@/components/AuthModal';
 import InvestModal from '@/components/InvestModal';
+import ListingFields from '@/components/ListingFields';
 import ProfilePicker from '@/components/ProfilePicker';
 import { api, compact, useAuth } from '@/lib/client';
 import { useMoney } from '@/lib/currency';
@@ -28,6 +29,7 @@ function SubmitModal({ open, onClose, categories, onCreated, user, onNeedLogin, 
   const [targetRank, setTargetRank] = useState(1);
   const [loading, setLoading] = useState(false);
   const [quote, setQuote] = useState(null);
+  const [preparing, setPreparing] = useState(false);
 
   useEffect(() => {
     if (!open || step !== 4) return;
@@ -103,7 +105,7 @@ function SubmitModal({ open, onClose, categories, onCreated, user, onNeedLogin, 
         </div>
       ) : step === 2 ? (
         <div className="space-y-4">
-          <h2 className="font-comic text-3xl">Enter your profile</h2>
+          <h2 className="font-comic text-3xl">{form.network === 'product' ? 'Add your product' : 'Enter your profile'}</h2>
           <input
             value={form.website}
             onChange={e => {
@@ -121,9 +123,14 @@ function SubmitModal({ open, onClose, categories, onCreated, user, onNeedLogin, 
           <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder={form.network === 'startup' ? "Startup Name" : form.network === 'product' ? "Product Name" : "@username"} className="brut w-full p-3 outline-none" />
           <input value={form.displayName} onChange={e => setForm(f => ({ ...f, displayName: e.target.value }))} placeholder="Display name" className="brut w-full p-3 outline-none" />
           <input value={form.tagline} onChange={e => setForm(f => ({ ...f, tagline: e.target.value }))} placeholder="One-line bio (max 80 chars)" maxLength={80} className="brut w-full p-3 outline-none" />
+          <details className="listing-extra" open={form.network === 'product' || undefined}>
+            <summary>About, how it works &amp; photos</summary>
+            <ListingFields product={form.network === 'product'} value={form.showcase}
+              onChange={showcase=>setForm(f=>({...f,showcase}))} busy={preparing} setBusy={setPreparing}/>
+          </details>
           <div className="flex justify-between">
-            <button onClick={() => setStep(1)} className="brut-btn px-4 py-2 bg-white">← Back</button>
-            <button onClick={() => { if (!form.name.trim()) return toast.error('Name required'); setStep(3); }} className="brut-btn px-6 py-3 bg-[#FFE156]">Continue →</button>
+            <button disabled={preparing} onClick={() => setStep(1)} className="brut-btn px-4 py-2 bg-white">← Back</button>
+            <button disabled={preparing} onClick={() => { if (!form.name.trim()) return toast.error('Name required'); setStep(3); }} className="brut-btn px-6 py-3 bg-[#FFE156]">Continue →</button>
           </div>
         </div>
       ) : step === 3 ? (

@@ -1,0 +1,74 @@
+.detail-name { text-align: left; overflow-wrap: anywhere; }
+.detail-name:hover { text-decoration: underline; }
+.detail-trigger { padding: 3px 9px; border: 2px solid; border-radius: 7px; font-weight: 700; background: #63eff8; box-shadow: 2px 2px #111; }
+.detail-trigger:hover { background: #ffdf38; }
+.listing-page { min-height: 100vh; padding: 0 5% 72px; background: radial-gradient(#dcd6cb 1px, transparent 1.2px) 0 0 / 14px 14px,var(--paper); }
+.listing-page nav { display: flex; align-items: center; justify-content: space-between; padding: 28px 0; max-width: 1024px; margin: 0 auto; }
+.listing-page .brand { font-size: clamp(19px,4vw,29px); gap: 5px; }
+.listing-link, .listing-tools, .listing-btn, .listing-kicker, .listing-upload button, .listing-close, .listing-stage button, .listing-drop { display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-weight: 700; }
+.listing-link { text-decoration: underline; }
+.listing-page .listing-sheet, .listing-dialog { background: white; border: 3px solid #111; border-radius: 23px; box-shadow: 6px 6px #111; overflow: hidden; }
+.listing-page .listing-sheet { margin: auto; max-width: 1024px; }
+.listing-dialog { margin: auto; width: min(92vw,840px); padding: 0; max-height: 90dvh; color: #101010; }
+.listing-dialog::backdrop { background: #1409219c; backdrop-filter: blur(4px); }
+.listing-inner { max-height: calc(90dvh - 6px); overflow-y: auto; overscroll-behavior: contain; }
+.listing-close { position: absolute; top: 14px; right: 16px; z-index: 1; border-radius: 50%; width: 40px; height: 40px; border: 2px solid; background: white; box-shadow: 2px 2px; }
+.listing-loading { padding: 70px 28px; text-align: center; }
+.listing-top, .listing-body { padding: clamp(19px,3vw,38px); overflow-wrap: anywhere; }
+.listing-top { background: #ffdf38; border-bottom: 3px solid; position: relative; isolation:isolate; }
+.listing-top::before { content:''; position:absolute; inset:0; z-index:-1; background:radial-gradient(#d29900 1.4px,transparent 1.6px) 0 0 / 9px 9px; mask-image:linear-gradient(110deg,transparent 55%,black); }
+.listing-kicker { background: #63eff8; padding: 4px 11px; border: 2px solid; border-radius: 50px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.listing-top h1, .listing-sheet h2 { font: 400 clamp(32px,5vw,62px)/1.13 Anton,Impact,sans-serif; margin: 16px 0 4px; }
+.listing-top p { font-size: clamp(16px,2vw,20px); font-weight: 550; margin-top: 7px; }
+.listing-sheet h2 { margin: 0 0 10px; font-size: clamp(24px,3vw,31px); }
+.listing-body { display: grid; gap: 26px; grid-template-columns: minmax(0,1fr); }
+.listing-tools { justify-content: flex-start; flex-wrap: wrap; gap: 12px; }
+.listing-btn, .listing-stage button { background: white; border: 2px solid; box-shadow: 3px 3px; border-radius: 9px; padding: 10px 14px; font-size: 14px; }
+.listing-btn.primary { background:#ff68ae; }
+.listing-btn.edit { background:#b5fa75; }
+.listing-btn:hover, .listing-close:hover, .listing-stage button:hover { background:#ffdf38; }
+.listing-sheet button:disabled, .listing-fields:disabled { opacity: .55; }
+.listing-story { display:grid; gap: clamp(20px,3vw,38px); grid-template-columns: minmax(0,1fr); }
+.listing-story:empty { display:none; }
+.listing-story[data-split=true] { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+.listing-gallery { min-width: 0; }
+.listing-stage { border: 2px solid; border-radius: 15px; overflow:hidden; display:grid; background:#fff9ea; position:relative; }
+.listing-stage img { object-fit: contain; width:100%; height: clamp(240px,39vw,480px); }
+.listing-stage button { position: absolute; left: 10px; top: calc(50% - 19px); padding: 5px; border-radius: 50%; }
+.listing-stage button:last-child { left:auto; right:10px; }
+.listing-gallery figcaption { font-size: 14px; font-weight: 560; margin: 8px 0; }
+.listing-thumbs { display:flex; flex-wrap:wrap; gap:10px; margin-top: 13px; }
+.listing-thumbs button { border: 2px solid; border-radius: 10px; background: white; padding: 3px; }
+.listing-thumbs button[aria-pressed=true] { background:#ff68ae; box-shadow:2px 2px; }
+.listing-thumbs img { width:clamp(42px,9vw,65px); aspect-ratio:1; object-fit:cover; border-radius:5px; }
+.listing-sections section + section { border-top: 2px dashed; margin-top: 21px; padding-top:21px; }
+.listing-sections p { white-space:pre-wrap; font-size: 16px; line-height:1.62; }
+.listing-extra { background:#e7fbff; border: 2px solid; padding: 14px; border-radius: 10px; }
+.listing-extra summary { cursor:pointer; font-weight:700; }
+.listing-extra .listing-fields { margin-top: 14px; }
+.listing-fields { display:grid; min-width:0; gap: 15px; }
+.listing-fields p { font-size:14px; line-height:1.45; }
+.listing-fields label span { display:flex; align-items:center; justify-content:space-between; font-weight:700; margin-bottom:5px; }
+.listing-fields small { font-size:12px; color:#444; }
+.listing-fields textarea, .listing-fields input:not([type=file]), .listing-url { width:100%; padding:10px; border:2px solid; border-radius:8px; font-size:16px; background:white; }
+.listing-drop { background:#fff; border:2px dashed; border-radius:8px; padding:18px; cursor:pointer; }
+.listing-drop:hover,.listing-drop:focus-within { background:#ffdf38; }
+.listing-upload { display:grid; grid-template-columns: 76px minmax(0,1fr); align-items:center; gap:14px; }
+.listing-upload img { width:100%; aspect-ratio:1; border:2px solid; border-radius:7px; object-fit:cover; }
+.listing-upload button { font-size:13px; text-decoration:underline; margin-top:6px; }
+@media(max-width:720px) {
+ .listing-story[data-split=true] { grid-template-columns:minmax(0,1fr); }
+ .listing-body { gap:20px; }
+ .listing-page nav { font-size:13px; }
+ .listing-btn { font-size:13px; padding:9px 10px; }
+ .listing-tools { gap:10px; }
+ .listing-upload { grid-template-columns:54px minmax(0,1fr); gap:8px; }
+ .listing-top h1 { font-size:clamp(27px,7.5vw,42px); }
+}
+@media (min-width:721px) {
+ .listing-dialog .listing-top { padding: 24px 28px; }
+ .listing-dialog .listing-top h1 { margin-top: 10px; font-size: 44px; }
+ .listing-dialog .listing-body { padding: 24px 28px 28px; gap: 20px; }
+ .listing-dialog .listing-stage img { height: clamp(225px,34dvh,335px); }
+ .listing-dialog .listing-thumbs img { width: 46px; }
+}
