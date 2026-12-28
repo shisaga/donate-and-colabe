@@ -1,0 +1,12 @@
+.cache/
+.env*
+.git/
+.next/
+.emergent/
+docs/
+test_reports/
+tests/
+test_result.md
+memory/
+node_modules/
+yarn.lock

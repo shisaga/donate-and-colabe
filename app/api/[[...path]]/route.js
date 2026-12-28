@@ -2,8 +2,14 @@ import { NextResponse } from 'next/server';
 import { MongoClient } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
-import { CURRENCIES, COUNTRY_CURRENCY, BASE_CURRENCY, currencyOf, toBase } from '@/lib/money';
-import { createRazorpayOrder, razorpayConfigured, razorpayPublicKey, verifyRazorpaySignature } from '@/lib/razorpay';
+import { CURRENCIES, COUNTRY_CURRENCY, BASE_CURRENCY } from '@/lib/money';
+import { createOrder, verifyOrder, reconcile } from '@/lib/payments';
+import { getRazorpay, razorpayConfigured } from '@/lib/razorpay';
+
+const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const retiredEmail = 'admin@donatecolab.com';
+const publicFields = { _id: 0, contactEmail: 0, socials: 0 };
+const isOwner = email => Boolean(adminEmail && email === adminEmail);
 
 const MONGO_URL = process.env.MONGO_URL;
 const DB_NAME = process.env.DB_NAME || 'donate_colab';
@@ -105,13 +111,13 @@ function verifyPassword(pw, stored) {
 }
 function publicUser(u) {
   if (!u) return null;
-  return { id: u.id, name: u.name, email: u.email, role: u.role, createdAt: u.createdAt, walletBalance: u.walletBalance || 0 };
+  return { id: u.id, name: u.name, email: u.email, role: u.role, createdAt: u.createdAt, walletBalance: u.verifiedBalance || 0 };
 }
-async function createSession(db, userId) {
+async function createSession(db, userId, ownerProof = null) {
   const token = crypto.randomBytes(32).toString('hex');
   await db.collection('sessions').insertOne({
-    token, userId, createdAt: new Date(),
-    expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000),
+    token, userId, ownerProof, createdAt: new Date(),
+    expiresAt: new Date(Date.now() + (ownerProof ? 8 : 720) * 3600 * 1000),
   });
   return token;
 }
@@ -121,7 +127,12 @@ async function currentUser(db, request) {
   if (!token) return null;
   const s = await db.collection('sessions').findOne({ token });
   if (!s || new Date(s.expiresAt) < new Date()) return null;
-  return db.collection('users').findOne({ id: s.userId });
+  const user = await db.collection('users').findOne({ id: s.userId });
+  if (!user || user.email === retiredEmail) return null;
+  // Database roles and old password sessions can never confer admin access.
+  const admin = isOwner(user.email) && s.ownerProof && s.ownerProof === readCookie(request, 'ptt_owner');
+  if (isOwner(user.email) && !admin) return null;
+  return { ...user, role: admin ? 'admin' : 'user' };
 }
 
 function readCookie(request, name) {
@@ -140,17 +151,7 @@ function googleOAuthConfigured() {
 
 function publicOrigin(request) {
   const url = new URL(request.url);
-  const headerHost = (request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host).split(',')[0].trim();
-  const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(headerHost);
-  if (isLocal) {
-    return `${url.protocol}//${headerHost}`.replace(/\/$/, '');
-  }
-  if (headerHost) {
-    const proto = (request.headers.get('x-forwarded-proto') || 'https').split(',')[0].trim();
-    return `${proto}://${headerHost}`.replace(/\/$/, '');
-  }
-  console.log('publicOrigin', process.env.NEXT_PUBLIC_BASE_URL, url.origin);
-  return (process.env.NEXT_PUBLIC_BASE_URL || url.origin).replace(/\/$/, '');
+  return (process.env.SITE_ORIGIN || url.origin).replace(/\/$/, '');
 }
 
 function googleRedirectUri(request) {
@@ -159,8 +160,8 @@ function googleRedirectUri(request) {
 
 async function upsertGoogleUser(db, profile) {
   const email = String(profile?.email || '').trim().toLowerCase();
-  if (!email) {
-    const err = new Error('Google did not return an email');
+  if (!email || email === retiredEmail || profile.verified_email !== true) {
+    const err = new Error('Google did not verify your email');
     err.status = 401;
     throw err;
   }
@@ -179,8 +180,9 @@ async function upsertGoogleUser(db, profile) {
     });
     user = await db.collection('users').findOne({ id: user.id });
   }
-  const token = await createSession(db, user.id);
-  return { token, user: publicUser(user) };
+  const ownerProof = isOwner(email) ? crypto.randomBytes(32).toString('hex') : null;
+  const token = await createSession(db, user.id, ownerProof);
+  return { token, ownerProof, user: publicUser({ ...user, role: ownerProof ? 'admin' : 'user' }) };
 }
 
 /* ------------------------- static config ------------------------- */
@@ -216,47 +218,6 @@ const SPLIT = {
   feePct: PLATFORM_FEE_PCT * 100,
   minIncrement: MIN_INCREMENT,
 };
-
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
-
-async function withCategoryLock(db, category, fn) {
-  const _id = 'lock:rank:' + (category || 'all');
-  const ttlMs = 12000;
-  for (let attempt = 0; attempt < 25; attempt++) {
-    const now = Date.now();
-    const expiresAt = now + ttlMs;
-    try {
-      const existing = await db.collection('locks').findOne({ _id });
-      if (!existing) {
-        await db.collection('locks').insertOne({ _id, expiresAt });
-      } else if (existing.expiresAt <= now) {
-        const res = await db.collection('locks').updateOne(
-          { _id, expiresAt: existing.expiresAt },
-          { $set: { expiresAt } }
-        );
-        if (!res.modifiedCount) {
-          await sleep(80 + Math.random() * 120);
-          continue;
-        }
-      } else {
-        await sleep(80 + Math.random() * 120);
-        continue;
-      }
-      try {
-        return await fn();
-      } finally {
-        await db.collection('locks').updateOne({ _id }, { $set: { expiresAt: 0 } });
-      }
-    } catch (e) {
-      if (e.code !== 11000) throw e;
-      await sleep(80 + Math.random() * 120);
-    }
-  }
-  const err = new Error('This rank is being challenged right now. Try again in a moment.');
-  err.status = 409;
-  err.code = 'RANK_BUSY';
-  throw err;
-}
 
 function minBidForTarget(ranked, myId, targetRank) {
   const me = myId ? ranked.find(l => l.id === myId) : null;
@@ -300,9 +261,9 @@ function publicListingExtras(ranked) {
 }
 
 async function rankedCategory(db, category) {
-  const q = { status: { $ne: 'REJECTED' } };
+  const q = { status: 'APPROVED' };
   if (category && category !== 'all') q.category = category;
-  const listings = await db.collection('listings').find(q, { projection: { _id: 0 } }).toArray();
+  const listings = await db.collection('listings').find(q, { projection: publicFields }).toArray();
   const enriched = await enrichListings(db, listings);
   enriched.sort((a, b) => {
     if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
@@ -342,84 +303,6 @@ async function quoteChallenge(db, { category, listingId, targetRank = 1 }) {
     isDefend: !!(me && me.rank && me.rank > rank),
     empty: ranked.length === 0,
   };
-}
-
-async function ensureBattle(db) {
-  const now = new Date();
-  let b = await db.collection('meta').findOne({ _id: 'battle' });
-  if (!b) {
-    b = {
-      _id: 'battle',
-      periodMs: COMPETITION_PERIOD_MS,
-      startAt: now,
-      endAt: new Date(now.getTime() + COMPETITION_PERIOD_MS),
-      label: '24-HOUR TRENDING BATTLE',
-    };
-    await db.collection('meta').insertOne(b);
-    return b;
-  }
-  if (now >= new Date(b.endAt)) {
-    const ranked = await rankedCategory(db, 'all');
-    const winners = ranked.slice(0, 3).map(l => ({
-      rank: l.rank, listingId: l.id, name: l.name, handle: l.handle, logo: l.logo,
-      image: l.image || '', amount: l.score, views: l.views || 0,
-    }));
-    await db.collection('hall_of_fame').insertOne({
-      id: uuidv4(),
-      periodStart: b.startAt,
-      periodEnd: b.endAt,
-      winners,
-      createdAt: now,
-    });
-    const startAt = now;
-    const endAt = new Date(now.getTime() + (b.periodMs || COMPETITION_PERIOD_MS));
-    await db.collection('meta').updateOne({ _id: 'battle' }, { $set: { startAt, endAt } });
-    return { ...b, startAt, endAt, justRolled: true, lastWinners: winners };
-  }
-  return b;
-}
-
-async function notifyRankShifts(db, beforeMap, afterRanked, challenger) {
-  const now = new Date();
-  for (const after of afterRanked) {
-    const prev = beforeMap[after.id];
-    if (!prev) continue;
-    if (after.rank < (prev.highestRank || prev.rank || 999)) {
-      await db.collection('listings').updateOne({ id: after.id }, { $set: { highestRank: after.rank } });
-    }
-    if (prev.rank === 1 && after.rank > 1) {
-      await db.collection('listings').updateOne({ id: after.id }, {
-        $inc: { timesOvertaken: 1 },
-        $set: { numberOneSince: null },
-      });
-      if (after.ownerId) {
-        const holdMs = prev.numberOneSince ? Math.max(0, now.getTime() - new Date(prev.numberOneSince).getTime()) : 0;
-        if (holdMs) await db.collection('listings').updateOne({ id: after.id }, { $inc: { numberOneMs: holdMs } });
-        const defendQuote = await quoteChallenge(db, {
-          category: after.category, listingId: after.id, targetRank: 1,
-        });
-        await db.collection('notifications').insertOne({
-          id: uuidv4(),
-          userId: after.ownerId,
-          type: 'OVERTAKEN',
-          listingId: after.id,
-          listingName: after.name,
-          fromRank: 1,
-          toRank: after.rank,
-          challengerName: challenger?.name || 'Someone',
-          challengerHandle: challenger?.handle || '',
-          currentAmount: defendQuote.currentAmount,
-          defendAmount: defendQuote.minBid,
-          defendTotal: defendQuote.newTotal,
-          read: false,
-          createdAt: now,
-        });
-      }
-    }
-    if (after.rank === 1 && prev.rank !== 1) {
-      await db.collection('listings').updateOne({ id: after.id }, { $set: { numberOneSince: now, highestRank: 1 } });
-    }
-  }
 }
 
 /* ------------------------- enrichment ------------------------- */
@@ -519,152 +402,56 @@ async function attachRanks(db, listings) {
 }
 
 
-/* ------------------------- crediting a payment ------------------------- */
-async function applyContribution(db, opts) {
-  const { listing, amount, kind, user, backerName, message, anonymous, plan, provider, providerRef, paymentId, targetRank } = opts;
-  const now = new Date();
-  const cat = listing.category;
-
-  return withCategoryLock(db, cat, async () => {
-    const fresh = await db.collection('listings').findOne({ id: listing.id });
-    if (!fresh) throw new Error('listing not found');
-
-    const beforeRanked = await rankedCategory(db, cat);
-    const beforeMap = Object.fromEntries(beforeRanked.map(l => [l.id, l]));
-    const quote = await quoteChallenge(db, {
-      category: cat,
-      listingId: fresh.id,
-      targetRank: targetRank || 1,
-    });
-
-    const contribution = {
-      id: uuidv4(),
-      listingId: fresh.id,
-      listingName: fresh.name,
-      userId: user?.id || null,
-      kind: (kind === 'FAN' || kind === 'DONATION' || kind === 'FAN_BOOST') ? 'FAN' : (kind || 'SELF_PAY'),
-      backerName: backerName || user?.name || (kind === 'FAN' ? 'Fan' : fresh.name),
-      amount,
-      fee: platformFeeOn(amount),
-      message: String(message || '').slice(0, 200),
-      provider: provider || 'MOCK',
-      providerRef: providerRef || null,
-      status: 'SUCCESS',
-      paymentId: paymentId || null,
-      createdAt: now,
-    };
-    await db.collection('contributions').insertOne(contribution);
-
-    const isFan = contribution.kind === 'FAN';
-    const inc = { totalRaised: amount, backers: 1, ...(isFan ? { donated: amount } : { selfPaid: amount }) };
-    await db.collection('listings').updateOne({ id: fresh.id }, {
-      $inc: inc,
-      $set: { lastPaidAt: now },
-    });
-
-    const eventType = isFan ? 'FAN' : ((beforeMap[fresh.id]?.rank === 1) ? 'DEFENDED' : 'TOOK_RANK');
-    await db.collection('rank_events').insertOne({
-      id: uuidv4(), listingId: fresh.id, listingName: fresh.name,
-      eventType, amount, backerName: contribution.backerName, recordedAt: now,
-      targetRank: targetRank || 1,
-    });
-
-    if (plan && PLANS[plan]) {
-      const pl = PLANS[plan];
-      await db.collection('promotions').insertOne({
-        id: uuidv4(), listingId: fresh.id, paymentId: paymentId || null, plan: pl.id, amount,
-        startAt: now, endAt: new Date(now.getTime() + pl.duration), active: true, createdAt: now,
-      });
-    }
-
-    const afterRanked = await rankedCategory(db, cat);
-    const updated = afterRanked.find(l => l.id === fresh.id);
-    const newRank = updated?.rank || afterRanked.length;
-    const missedTarget = quote.targetRank && newRank > quote.targetRank;
-
-    await notifyRankShifts(db, beforeMap, afterRanked, {
-      ...fresh, handle: fresh.handle || String(fresh.name || '').replace(/^@/, ''),
-    });
-
-    if (newRank === 1) {
-      await db.collection('listings').updateOne({ id: fresh.id }, {
-        $set: { numberOneSince: now, highestRank: 1 },
-      });
-    } else if (updated && (!updated.highestRank || newRank < updated.highestRank)) {
-      await db.collection('listings').updateOne({ id: fresh.id }, { $set: { highestRank: newRank } });
-    }
-
-    const freshQuote = await quoteChallenge(db, { category: cat, listingId: fresh.id, targetRank: 1 });
-
-    return {
-      contribution,
-      newRank,
-      previousRank: beforeMap[fresh.id]?.rank || null,
-      totalRaised: updated?.raised || amount,
-      selfPaid: updated?.selfPaid || (isFan ? 0 : amount),
-      donated: updated?.donated || (isFan ? amount : 0),
-      creatorShare: 0,
-      quoteAtPay: quote,
-      quoteNow: freshQuote,
-      missedTarget: !!missedTarget,
-      minBidWas: quote.minBid,
-      amountApplied: amount,
-      movedUp: beforeMap[fresh.id] ? Math.max(0, (beforeMap[fresh.id].rank || newRank) - newRank) : 0,
-    };
-  });
-}
-
-/* ------------------------- seeding ------------------------- */
-const SEED_VERSION = 6;
-const ADMIN_EMAIL = 'admin@donatecolab.com';
-const ADMIN_PASSWORD = 'Admin@123';
-
-async function ensureAdmin(db) {
-  const existing = await db.collection('users').findOne({ email: ADMIN_EMAIL });
-  if (existing) return;
-  await db.collection('users').insertOne({
-    id: uuidv4(),
-    name: 'Platform Admin',
-    email: ADMIN_EMAIL,
-    passwordHash: hashPassword(ADMIN_PASSWORD),
-    role: 'admin',
-    createdAt: new Date(),
-  });
-}
-
-function splitAmount(total) {
-  // split total into 2-6 plausible contributions (min ₹1 each)
-  const n = Math.min(6, Math.max(2, Math.round(total / 400) + 2));
-  const parts = [];
-  let left = total;
-  for (let i = 0; i < n - 1; i++) {
-    const max = Math.max(1, Math.floor(left / (n - i)) * 2);
-    const v = Math.max(1, Math.floor(Math.random() * max) || 1);
-    if (left - v < n - i - 1) break;
-    parts.push(v);
-    left -= v;
+let gatewayCheck;
+async function gatewayHealth() {
+  if (!razorpayConfigured()) return 'unconfigured';
+  if (!gatewayCheck || Date.now() > gatewayCheck.expires) {
+    const result = getRazorpay().orders.all({ count: 1 })
+      .then(() => process.env.RAZORPAY_KEY_ID.startsWith('rzp_live_') ? 'live' : 'test')
+      .catch(() => 'unavailable');
+    gatewayCheck = { result, expires: Date.now() + 600000 };
   }
-  if (left > 0) parts.push(left);
-  return parts.filter(p => p > 0);
+  return gatewayCheck.result;
 }
 
-let seedPromise = null;
-async function seedIfNeeded(db) {
-  if (seedPromise) return seedPromise;
-  seedPromise = (async () => {
-    await ensureAdmin(db);
-    return { seeded: false };
-  })();
-  return seedPromise;
+let initialization;
+async function initialize(db) {
+  if (!initialization) initialization = (async () => {
+    // Preserve existing Atlas indexes, including unique token indexes and
+    // custom TTLs. A different name or option can cause an index conflict.
+    async function ensureIndex(name, key, options = {}) {
+      const collection = db.collection(name);
+      try {
+        const indexes = await collection.listIndexes().toArray();
+        if (indexes.some(index => JSON.stringify(index.key) === JSON.stringify(key) &&
+            (!options.unique || index.unique))) return;
+      } catch (error) {
+        if (error.code !== 26) throw error; // Collection not created yet.
+      }
+      await collection.createIndex(key, options);
+    }
+    await Promise.all([
+      ensureIndex('users', { email: 1 }, { unique: true, name: 'ptt_email_unique' }),
+      ensureIndex('sessions', { token: 1 }, { unique: true }),
+      ensureIndex('sessions', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      ensureIndex('limits', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      ensureIndex('payments', { userId: 1, status: 1 }),
+    ]);
+  })().catch(err => { initialization = null; throw err; });
+  return initialization;
 }
 
-function json(data, status = 200) { return NextResponse.json(data, { status }); }
+async function rateLimited(db, key, max) {
+  const bucket = Math.floor(Date.now() / 60000);
+  const result = await db.collection('limits').findOneAndUpdate(
+    { _id: key + ':' + bucket },
+    { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 2) * 60000) } },
+    { upsert: true, returnDocument: 'after' });
+  return result.count > max;
+}
 
-function resolvePayKind(listing, user, requested) {
-  const owner = !!(listing?.ownerId && user?.id && listing.ownerId === user.id);
-  if (owner) return 'SELF_PAY';
-  const fan = requested === 'FAN' || requested === 'DONATION' || requested === 'FAN_BOOST';
-  return fan || !owner ? 'FAN' : 'SELF_PAY';
+function json(data, status = 200) {
+  return NextResponse.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } });
 }
 
 async function totals(db) {
@@ -741,16 +528,32 @@ async function handler(request, context) {
     }
 
     const db = await getDb();
-    await seedIfNeeded(db);
+    await initialize(db);
 
-    if (path === '/health' && method === 'GET') return json({ ok: true, ts: Date.now() });
+    if (method === 'POST' && ['/auth/login', '/auth/register'].includes(path)) {
+      const ip = (request.headers.get('x-real-ip') || 'local').split(',')[0];
+      if (await rateLimited(db, 'login:' + ip, 20)) return json({ error: 'Try again in a minute.' }, 429);
+    }
+
+    if (path === '/health' && method === 'GET') {
+      const topology = await db.command({ hello: 1 });
+      const transactions = Boolean(topology.setName || topology.msg === 'isdbgrid');
+      return json({ ok: true, transactions, payments: await gatewayHealth(), google: googleOAuthConfigured() });
+    }
+    if (path === '/admin/gateway' && method === 'GET') {
+      const user = await currentUser(db, request);
+      if (user?.role !== 'admin') return json({ error: 'Admin access only' }, 403);
+      await getRazorpay().orders.all({ count: 1 });
+      return json({ connected: true, live: process.env.RAZORPAY_KEY_ID.startsWith('rzp_live_') });
+    }
 
     /* ---------- auth ---------- */
     if (path === '/auth/register' && method === 'POST') {
       const { name, email, password } = await request.json();
-      if (!name || !email || !password) return json({ error: 'name, email and password are required' }, 400);
+      if (typeof name !== 'string' || !name.trim() || name.length > 100 || typeof email !== 'string' || !/^\S+@\S+\.\S+$/.test(email.trim()) || typeof password !== 'string' || password.length > 256) return json({ error: 'name, email and password are required' }, 400);
       if (String(password).length < 6) return json({ error: 'Password must be at least 6 characters' }, 400);
       const em = String(email).trim().toLowerCase();
+      if (isOwner(em) || em === retiredEmail) return json({ error: 'Use Google sign-in.' }, 403);
       const exists = await db.collection('users').findOne({ email: em });
       if (exists) return json({ error: 'An account with this email already exists. Please log in.' }, 409);
       const user = {
@@ -766,7 +569,7 @@ async function handler(request, context) {
       const { email, password } = await request.json();
       const em = String(email || '').trim().toLowerCase();
       const user = await db.collection('users').findOne({ email: em });
-      if (!user || !verifyPassword(password, user.passwordHash)) {
+      if (!user || isOwner(em) || em === retiredEmail || user.role === 'admin' || typeof password !== 'string' || password.length > 256 || !verifyPassword(password, user.passwordHash)) {
         return json({ error: 'Invalid email or password' }, 401);
       }
       const token = await createSession(db, user.id);
@@ -806,8 +609,11 @@ async function handler(request, context) {
       });
       const profile = await profileRes.json().catch(() => ({}));
       if (!profileRes.ok) return json({ error: 'Could not read your Google profile' }, 401);
-      const out = await upsertGoogleUser(db, profile);
+      const { ownerProof, ...out } = await upsertGoogleUser(db, profile);
       const res = json(out);
+      if (ownerProof) res.cookies.set('ptt_owner', ownerProof, {
+        httpOnly: true, secure: true, sameSite: 'strict', maxAge: 8 * 3600, path: '/api',
+      });
       res.cookies.set('g_oauth_state', '', { httpOnly: true, maxAge: 0, path: '/' });
       return res;
     }
@@ -822,7 +628,9 @@ async function handler(request, context) {
       const auth = request.headers.get('authorization') || '';
       const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
       if (token) await db.collection('sessions').deleteOne({ token });
-      return json({ ok: true });
+      const res = json({ ok: true });
+      res.cookies.set('ptt_owner', '', { httpOnly: true, maxAge: 0, path: '/api' });
+      return res;
     }
 
     /* ---------- public data ---------- */
@@ -862,7 +670,6 @@ async function handler(request, context) {
         ...t,
         totalListings,
         activeProfiles: totalListings,
-        viewersOnline: 30 + Math.floor(Math.random() * 80),
         listingQuota: await listingQuota(db),
         minIncrement: MIN_INCREMENT,
         platformFeePct: PLATFORM_FEE_PCT * 100,
@@ -940,14 +747,14 @@ async function handler(request, context) {
 
     if (path === '/activity' && method === 'GET') {
       const events = await db.collection('rank_events')
-        .find({}, { projection: { _id: 0 } }).sort({ recordedAt: -1 }).limit(20).toArray();
+        .find({}, { projection: { _id: 0, backerName: 0 } }).sort({ recordedAt: -1 }).limit(20).toArray();
       return json({ activity: events });
     }
 
     if (path.startsWith('/listings/') && pathArr.length === 3 && pathArr[2] === 'backers' && method === 'GET') {
       const listingId = pathArr[1];
       const backers = await db.collection('contributions')
-        .find({ listingId }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(20).toArray();
+        .find({ listingId }, { projection: { _id: 0, amount: 1, createdAt: 1, kind: 1 } }).sort({ createdAt: -1 }).limit(20).toArray();
       return json({ backers });
     }
 
@@ -967,7 +774,7 @@ async function handler(request, context) {
     }
 
     if (path.startsWith('/listings/') && pathArr.length === 2 && method === 'GET') {
-      const listing = await db.collection('listings').findOne({ slug: pathArr[1] }, { projection: { _id: 0 } });
+      const listing = await db.collection('listings').findOne({ slug: pathArr[1], status: 'APPROVED' }, { projection: publicFields });
       if (!listing) return json({ error: 'Not found' }, 404);
       const [enriched] = await enrichListings(db, [listing]);
       return json({ listing: enriched });
@@ -1028,8 +835,11 @@ async function handler(request, context) {
       const body = await request.json();
       const user = await currentUser(db, request);
       if (!user) return json({ error: 'Log in to start trending.' }, 401);
-      const { type = 'PROFILE', name, tagline, description, logo, website, category, socials, contactEmail, image, network, handle, displayName, listFree } = body;
-      if (!name || !category) return json({ error: 'name and category required' }, 400);
+      const { type = 'PROFILE', name, tagline, description, logo, website, category, socials, contactEmail, image, network, handle, displayName } = body;
+      if (typeof name !== 'string' || !name.trim() || name.length > 100 || !CATEGORIES.some(c => c.id === category) ||
+          [type, tagline, description, logo, website, contactEmail, image, network, handle, displayName].some(v => v != null && typeof v !== 'string') ||
+          (image && !/^(https?:\/\/|data:image\/(jpeg|png|webp);base64,)/i.test(image)) || (image || '').length > 300000 ||
+          (website && /^(?!https?:)[a-z]+:/i.test(website))) return json({ error: 'Invalid profile details.' }, 400);
       const existing = await db.collection('listings').findOne({ ownerId: user.id, category, status: { $ne: 'REJECTED' } });
       if (existing) {
         const ranked = await rankedCategory(db, category);
@@ -1038,9 +848,9 @@ async function handler(request, context) {
         return json({ listing: mine, existing: true, quote, quota: await listingQuota(db) });
       }
       const quota = await listingQuota(db);
-      if (listFree !== false && !quota.freeOpen) {
+      if (!quota.freeOpen) {
         return json({
-          error: 'Free listing slots are full. Pay to list your profile and start ranking.',
+          error: 'Free listing slots are full.',
           code: 'FREE_SLOTS_FULL',
           quota,
         }, 402);
@@ -1083,221 +893,22 @@ async function handler(request, context) {
       });
     }
 
-    /* ---------- Razorpay Standard Checkout ---------- */
-    if (path === '/create-order' && method === 'POST') {
-      if (!razorpayConfigured()) return json({ error: 'Razorpay is not configured' }, 500);
-      const body = await request.json();
+    if (method === 'POST' && ['/create-order', '/verify-payment', '/me/wallet/topup',
+      '/me/wallet/topup/verify', '/me/payments/reconcile'].includes(path)) {
       const user = await currentUser(db, request);
-      if (!user) return json({ error: 'Log in to compete for a rank.' }, 401);
-
-      const listingId = body.listingId || null;
-      const cur = currencyOf(body.currency || BASE_CURRENCY);
-      const targetRank = Math.max(1, Math.min(5, Number(body.targetRank) || 1));
-      let amountPaise;
-      let amountInr;
-      let localAmount;
-      let listing = null;
-      let kind = 'SELF_PAY';
-
-      if (listingId) {
-        localAmount = Math.floor(Number(body.amount));
-        if (!Number.isFinite(localAmount) || localAmount < 1) {
-          return json({ error: `Minimum amount is ${cur.symbol}1` }, 400);
-        }
-        amountInr = cur.code === BASE_CURRENCY ? localAmount : toBase(localAmount, cur.code);
-        amountPaise = amountInr * 100;
-        listing = await db.collection('listings').findOne({ id: listingId });
-        if (!listing) return json({ error: 'listing not found' }, 404);
-        kind = resolvePayKind(listing, user, body.kind);
-        const quote = await quoteChallenge(db, { category: listing.category, listingId: listing.id, targetRank });
-        if (amountInr < quote.minBid) {
-          return json({
-            error: `Too late — #${targetRank} now costs more. Minimum is ₹${quote.minBid}.`,
-            code: 'AMOUNT_STALE',
-            quote,
-          }, 409);
-        }
-      } else {
-        amountPaise = Math.floor(Number(body.amountPaise ?? body.amount));
-        amountInr = Math.round(amountPaise / 100);
-        localAmount = amountInr;
+      if (!user) return json({ error: 'Please sign in.' }, 401);
+      const recovery = path === '/me/payments/reconcile';
+      if (await rateLimited(db, path + ':' + user.id, recovery ? 3 : 20)) {
+        return json({ error: 'Try again in a minute.' }, 429);
       }
-
-      if (!Number.isFinite(amountPaise) || amountPaise < 100) {
-        return json({ error: 'Minimum amount is 100 paise' }, 400);
-      }
-
-      const paymentId = uuidv4();
-      let order;
-      try {
-        order = await createRazorpayOrder({
-          amount: amountPaise,
-          currency: 'INR',
-          receipt: body.receipt || paymentId.replace(/-/g, '').slice(0, 40),
-          notes: {
-            paymentId,
-            listingId: listingId || '',
-            userId: user.id,
-            kind,
-            targetRank: String(targetRank),
-          },
-        });
-      } catch (e) {
-        const status = e.status === 401 ? 401 : (e.status === 400 ? 400 : 500);
-        return json({ error: e.message || 'Could not create Razorpay order' }, status);
-      }
-
-      await db.collection('payments').insertOne({
-        id: paymentId,
-        listingId: listingId || null,
-        listingName: listing?.name || '',
-        userId: user.id,
-        provider: 'RAZORPAY',
-        orderId: order.id,
-        amount: amountInr,
-        amountPaise,
-        fee: platformFeeOn(amountInr),
-        localAmount,
-        localCurrency: cur.code,
-        currency: 'INR',
-        kind,
-        targetRank,
-        plan: body.plan || '',
-        message: String(body.message || '').slice(0, 200),
-        backerName: body.backerName || user.name || '',
-        status: 'PENDING',
-        creditedAt: null,
-        createdAt: new Date(),
-      });
-
-      return json({
-        order_id: order.id,
-        amount: order.amount,
-        currency: order.currency,
-        key_id: razorpayPublicKey(),
-      });
-    }
-
-    if (path === '/verify-payment' && method === 'POST') {
+      if (recovery) return json(await reconcile(db, user));
       const body = await request.json();
-      const razorpay_order_id = body.razorpay_order_id;
-      const razorpay_payment_id = body.razorpay_payment_id;
-      const razorpay_signature = body.razorpay_signature;
-      if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-        return json({ error: 'razorpay_order_id, razorpay_payment_id and razorpay_signature are required' }, 400);
+      if (!body || typeof body !== 'object') return json({ error: 'Invalid request.' }, 400);
+      const topup = path.startsWith('/me/wallet/');
+      if (path === '/create-order' || path === '/me/wallet/topup') {
+        return json(await createOrder(db, user, body, topup, quoteChallenge));
       }
-      if (!verifyRazorpaySignature({ razorpay_order_id, razorpay_payment_id, razorpay_signature })) {
-        return json({ error: 'Signature mismatch', success: false }, 400);
-      }
-
-      const record = await db.collection('payments').findOne({ orderId: razorpay_order_id, provider: 'RAZORPAY' });
-      if (!record) {
-        return json({ success: true, verified: true, order_id: razorpay_order_id, payment_id: razorpay_payment_id });
-      }
-      if (record.creditedAt) {
-        return json({
-          success: true, verified: true, credited: false, duplicate: true,
-          newRank: record.newRank || null, amount: record.amount,
-          listingId: record.listingId, listingName: record.listingName, kind: record.kind,
-        });
-      }
-
-      const claim = await db.collection('payments').findOneAndUpdate(
-        { orderId: razorpay_order_id, creditedAt: null },
-        {
-          $set: {
-            creditedAt: new Date(),
-            status: 'SUCCESS',
-            razorpayPaymentId: razorpay_payment_id,
-            razorpaySignature: razorpay_signature,
-          },
-        },
-        { returnDocument: 'after' }
-      );
-      const claimed = claim?.value || claim;
-      if (!claimed || !claimed.creditedAt) {
-        return json({ success: true, verified: true, credited: false, duplicate: true });
-      }
-
-      if (!record.listingId) {
-        return json({ success: true, verified: true, credited: false, order_id: razorpay_order_id, payment_id: razorpay_payment_id });
-      }
-
-      const listing = await db.collection('listings').findOne({ id: record.listingId });
-      if (!listing) return json({ error: 'listing not found' }, 404);
-      const user = record.userId ? await db.collection('users').findOne({ id: record.userId }) : null;
-
-      const res = await applyContribution(db, {
-        listing,
-        amount: record.amount,
-        kind: record.kind || 'SELF_PAY',
-        user,
-        backerName: record.backerName,
-        message: record.message,
-        plan: record.plan,
-        provider: 'RAZORPAY',
-        providerRef: razorpay_payment_id,
-        paymentId: record.id,
-        targetRank: record.targetRank || 1,
-      });
-
-      await db.collection('payments').updateOne({ orderId: razorpay_order_id }, { $set: { newRank: res.newRank } });
-
-      return json({
-        success: true, verified: true, credited: true, mode: 'RAZORPAY',
-        listingId: listing.id, listingName: listing.name, listingLogo: listing.logo,
-        listingImage: listing.image || '', category: listing.category,
-        kind: record.kind, amount: record.amount, baseAmount: record.amount, ...res,
-      });
-    }
-
-    /* ---------- pay to take / defend a rank ---------- */
-    if (path === '/support' && method === 'POST') {
-      const body = await request.json();
-      const user = await currentUser(db, request);
-      if (!user) return json({ error: 'Log in to compete for a rank.' }, 401);
-      const listingId = body.listingId;
-      const localAmount = Math.floor(Number(body.amount));
-      const cur = currencyOf(body.currency || BASE_CURRENCY);
-      const targetRank = Math.max(1, Math.min(5, Number(body.targetRank) || 1));
-      if (!listingId) return json({ error: 'listingId required' }, 400);
-      if (!Number.isFinite(localAmount) || localAmount < 1) {
-        return json({ error: `Minimum amount is ${cur.symbol}1` }, 400);
-      }
-      const amount = cur.code === BASE_CURRENCY ? localAmount : toBase(localAmount, cur.code);
-      const listing = await db.collection('listings').findOne({ id: listingId });
-      if (!listing) return json({ error: 'listing not found' }, 404);
-      const kind = resolvePayKind(listing, user, body.kind);
-      const quote = await quoteChallenge(db, { category: listing.category, listingId: listing.id, targetRank });
-      if (amount < quote.minBid) {
-        return json({
-          error: `Too late — #${targetRank} now costs more. Minimum is ₹${quote.minBid}.`,
-          code: 'AMOUNT_STALE',
-          quote,
-        }, 409);
-      }
-
-      const payment = {
-        id: uuidv4(), listingId, userId: user.id, provider: 'MOCK',
-        amount, currency: BASE_CURRENCY,
-        localAmount, localCurrency: cur.code,
-        fee: platformFeeOn(amount),
-        status: 'SUCCESS', kind, targetRank, createdAt: new Date(),
-      };
-      await db.collection('payments').insertOne(payment);
-
-      const res = await applyContribution(db, {
-        listing, amount, kind, user,
-        backerName: body.backerName || user.name, plan: body.plan,
-        provider: 'MOCK', paymentId: payment.id, targetRank,
-      });
-
-      return json({
-        ok: true, mode: 'MOCK', ...res, category: listing.category, kind, payment,
-        localAmount, localCurrency: cur.code, baseAmount: amount,
-        platformFee: platformFeeOn(amount),
-        totalCharge: amount + platformFeeOn(amount),
-      });
+      return json(await verifyOrder(db, user, body, topup));
     }
 
     /* ---------- what does it cost to grab #1 / the next rank ---------- */
@@ -1319,40 +930,12 @@ async function handler(request, context) {
       });
     }
 
-    // legacy boost endpoint kept working
-    if (path === '/promotions' && method === 'POST') {
-      const body = await request.json();
-      const p = PLANS[body.plan] || PLANS.spark;
-      const amount = Math.max(1, Math.floor(Number(body.customAmount || p.price)));
-      const listing = await db.collection('listings').findOne({ id: body.listingId });
-      if (!listing) return json({ error: 'listing not found' }, 404);
-      const now = new Date();
-      const payment = { id: uuidv4(), listingId: listing.id, provider: 'MOCK', amount, currency: 'INR', status: 'SUCCESS', kind: 'BOOST', createdAt: now };
-      await db.collection('payments').insertOne(payment);
-      await db.collection('promotions').insertOne({
-        id: uuidv4(), listingId: listing.id, paymentId: payment.id, plan: p.id, amount,
-        startAt: now, endAt: new Date(now.getTime() + p.duration), active: true, createdAt: now,
-      });
-      await db.collection('contributions').insertOne({
-        id: uuidv4(), listingId: listing.id, listingName: listing.name, userId: null,
-        backerName: 'Boost', amount, message: '', provider: 'MOCK', status: 'SUCCESS', createdAt: now,
-      });
-      await db.collection('listings').updateOne({ id: listing.id }, { $inc: { totalRaised: amount, backers: 1 } });
-      await db.collection('rank_events').insertOne({
-        id: uuidv4(), listingId: listing.id, listingName: listing.name, eventType: 'BOOST', amount, recordedAt: now,
-      });
-      const sameCat = await db.collection('listings').find({ category: listing.category }).toArray();
-      const enriched = await enrichListings(db, sameCat);
-      enriched.sort((a, b) => b.score - a.score);
-      const newRank = enriched.findIndex(l => l.id === listing.id) + 1;
-      return json({ ok: true, payment, newRank, category: listing.category });
-    }
-
     /* ---------- connect (requires login) ---------- */
     if (path === '/connect' && method === 'POST') {
       const user = await currentUser(db, request);
       if (!user) return json({ error: 'LOGIN_REQUIRED' }, 401);
       const { listingId, message } = await request.json();
+      if (typeof listingId !== 'string') return json({ error: 'Invalid listing.' }, 400);
       const listing = await db.collection('listings').findOne({ id: listingId }, { projection: { _id: 0 } });
       if (!listing) return json({ error: 'listing not found' }, 404);
       await db.collection('connect_requests').insertOne({
@@ -1366,7 +949,7 @@ async function handler(request, context) {
         contact: {
           name: listing.name,
           website: listing.website || '',
-          email: listing.contactEmail || '',
+          email: listing.allowContact === true ? listing.contactEmail : '',
           socials: listing.socials || {},
         },
       });
@@ -1422,40 +1005,7 @@ async function handler(request, context) {
     if (path === '/me/wallet' && method === 'GET') {
       const user = await currentUser(db, request);
       if (!user) return json({ error: 'Unauthorized' }, 401);
-      return json({ balance: user.walletBalance || 0, userId: user.id });
-    }
-
-    if (path === '/me/wallet/topup' && method === 'POST') {
-      const user = await currentUser(db, request);
-      if (!user) return json({ error: 'Unauthorized' }, 401);
-      const body = await request.json().catch(() => ({}));
-      const amount = Math.floor(Number(body.amount) || 0);
-      if (amount < 1) return json({ error: 'Minimum top-up is ₹1' }, 400);
-      const currency = body.currency || 'INR';
-      // Create a Razorpay order for the top-up
-      if (!razorpayConfigured()) return json({ error: 'Payment gateway not configured' }, 503);
-      const baseAmount = toBase(amount, currency);
-      const order = await createRazorpayOrder({ amount: baseAmount, currency: BASE_CURRENCY, receipt: `wallet-${user.id}-${Date.now()}` });
-      return json({ order_id: order.id, amount: order.amount, currency: order.currency, key_id: razorpayPublicKey() });
-    }
-
-    if (path === '/me/wallet/topup/verify' && method === 'POST') {
-      const user = await currentUser(db, request);
-      if (!user) return json({ error: 'Unauthorized' }, 401);
-      const body = await request.json().catch(() => ({}));
-      const { razorpay_payment_id, razorpay_order_id, razorpay_signature, amount } = body;
-      if (!razorpay_payment_id || !razorpay_order_id || !razorpay_signature) return json({ error: 'Missing payment fields' }, 400);
-      const valid = verifyRazorpaySignature({ razorpay_order_id, razorpay_payment_id, razorpay_signature });
-      if (!valid) return json({ error: 'Invalid payment signature' }, 400);
-      const baseAmount = Math.floor(Number(amount) || 0);
-      await db.collection('users').updateOne({ id: user.id }, { $inc: { walletBalance: baseAmount } });
-      await db.collection('wallet_transactions').insertOne({
-        id: uuidv4(), userId: user.id, type: 'TOPUP',
-        amount: baseAmount, razorpayPaymentId: razorpay_payment_id,
-        razorpayOrderId: razorpay_order_id, createdAt: new Date(),
-      });
-      const updated = await db.collection('users').findOne({ id: user.id });
-      return json({ ok: true, balance: updated?.walletBalance || 0 });
+      return json({ balance: user.verifiedBalance || 0, legacyBalance: user.walletBalance || 0, userId: user.id });
     }
 
     /* ---------- admin ---------- */
@@ -1503,6 +1053,7 @@ async function handler(request, context) {
         const id = pathArr[2];
         const body = await request.json();
         const set = {};
+        if (body.status && !['APPROVED','REJECTED','PENDING'].includes(body.status)) return json({ error: 'Invalid status.' }, 400);
         if (body.status) set.status = body.status;
         if (typeof body.verified === 'boolean') set.verified = body.verified;
         if (typeof body.featured === 'boolean') set.featured = body.featured;
@@ -1513,7 +1064,7 @@ async function handler(request, context) {
       }
 
       if (path.startsWith('/admin/listings/') && method === 'DELETE') {
-        await db.collection('listings').deleteOne({ id: pathArr[2] });
+        await db.collection('listings').updateOne({ id: pathArr[2] }, { $set: { status: 'REJECTED' } });
         return json({ ok: true });
       }
 
@@ -1548,24 +1099,7 @@ async function handler(request, context) {
         });
       }
 
-      if (path === '/admin/charity' && method === 'POST') {
-        const { amount, beneficiary, note } = await request.json();
-        const amt = Math.floor(Number(amount));
-        if (!Number.isFinite(amt) || amt < 1) return json({ error: 'Amount must be at least ₹1' }, 400);
-        if (!beneficiary) return json({ error: 'beneficiary required' }, 400);
-        const t = await totals(db);
-        const givenAgg = await db.collection('charity').aggregate([
-          { $group: { _id: null, total: { $sum: '$amount' } } },
-        ]).toArray();
-        const remaining = Math.max(0, t.charityPool - (givenAgg[0]?.total || 0));
-        if (amt > remaining) return json({ error: `Only ${remaining} left in the 40% help fund` }, 400);
-        const record = {
-          id: uuidv4(), amount: amt, beneficiary: String(beneficiary).slice(0, 120),
-          note: String(note || '').slice(0, 300), by: user.email, createdAt: new Date(),
-        };
-        await db.collection('charity').insertOne(record);
-        return json({ ok: true, record, charityRemaining: remaining - amt });
-      }
+
 
       if (path === '/admin/payouts' && method === 'GET') {
         const raw = await db.collection('listings').find({ totalRaised: { $gt: 0 } }, { projection: { _id: 0 } })
@@ -1581,33 +1115,21 @@ async function handler(request, context) {
         return json({ payouts: rows, history, creatorSharePct: CREATOR_SHARE * 100 });
       }
 
-      if (path === '/admin/payouts' && method === 'POST') {
-        const { listingId, amount } = await request.json();
-        const listing = await db.collection('listings').findOne({ id: listingId });
-        if (!listing) return json({ error: 'listing not found' }, 404);
-        const [enriched] = await enrichListings(db, [listing]);
-        const due = Math.max(0, enriched.creatorShare - enriched.paidOut);
-        const amt = Math.floor(Number(amount || due));
-        if (amt < 1) return json({ error: 'Nothing due for payout' }, 400);
-        if (amt > due) return json({ error: `Max payable is ₹${due}` }, 400);
-        const payout = {
-          id: uuidv4(), listingId, listingName: listing.name, amount: amt,
-          status: 'PAID', method: 'MOCK', paidBy: user.email, createdAt: new Date(),
-        };
-        await db.collection('payouts').insertOne(payout);
-        return json({ ok: true, payout });
-      }
+
     }
 
     return json({ error: 'Not found', path }, 404);
   } catch (err) {
-    if (isTopologyClosed(err) && !context._mongoRetry) {
+    if (method === 'GET' && isTopologyClosed(err) && !context._mongoRetry) {
       context._mongoRetry = true;
       resetMongo();
       return handler(request, context);
     }
-    console.error('API error:', err);
-    return json({ error: err.message, code: err.code }, err.status || 500);
+    if (err instanceof SyntaxError) return json({ error: 'Invalid JSON.' }, 400);
+    if (err.publicMessage) return json({ error: err.publicMessage }, err.status);
+    if (err.code === 11000) return json({ error: 'Record already exists. Please refresh.' }, 409);
+    console.error('API error', err.name, err.code);
+    return json({ error: 'Service unavailable. Please try again.' }, 503);
   }
 }
 

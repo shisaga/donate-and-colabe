@@ -1,11 +1,12 @@
 import './globals.css';
+import './home.css';
 import Script from 'next/script';
 import { Analytics } from '@vercel/analytics/react';
 import { Toaster } from 'sonner';
 
 export const metadata = {
-  title: 'Pay To Trend — Add your profile. Pay to rank. Never ends.',
-  description: 'Add your Instagram or other profile, pay to rank higher, and let fans search and donate to boost you. Ranking is always live — there is no contest end date. We sell visibility on PayToTrend, not followers or likes.',
+  title: 'PayToTrend — Get seen. Get trending.',
+  description: 'Discover creators, startups and products on the live leaderboard. List your profile, share your rank and see how fan boosts change the standings.',
 };
 
 export const viewport = {
@@ -19,9 +20,8 @@ export default function RootLayout({ children }) {
   return (
     <html lang="en">
       <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link href="https://fonts.googleapis.com/css2?family=Bangers&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+        <link rel="preload" href="/fonts/anton.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
       </head>
       <body>
         {children}

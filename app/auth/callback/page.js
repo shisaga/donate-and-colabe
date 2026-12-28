@@ -27,7 +27,7 @@ export default function GoogleCallback() {
         setToken(data.token);
         let back = '/';
         try { back = window.sessionStorage.getItem('dc_after_login') || '/'; } catch (e) {}
-        router.replace(back);
+        router.replace(['/','/admin','/dashboard'].includes(back) ? back : '/');
       } catch (e) {
         setError(e.message);
       }

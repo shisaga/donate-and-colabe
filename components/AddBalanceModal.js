@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { PlusCircle, Wallet, Zap } from 'lucide-react';
 import { Modal } from './brut';
+import { formatMoney, toBase } from '@/lib/money';
 import { api } from '@/lib/client';
 import { useMoney } from '@/lib/currency';
 
@@ -25,14 +26,15 @@ function loadRazorpayScript() {
   });
 }
 
-const QUICK_AMOUNTS = [100, 250, 500, 1000, 2000, 5000];
+
 
 export default function AddBalanceModal({ open, onClose, user, onAdded }) {
   const { currency, symbol, local, chips } = useMoney();
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const amt = Math.floor(Number(amount) || 0);
+  const amt = Number.isSafeInteger(Number(amount)) ? Number(amount) : 0;
+  const inr = formatMoney(amt > 0 ? toBase(amt, currency) : 0, 'INR');
 
   const submit = async () => {
     if (amt < 1) return toast.error(`Minimum top-up is ${symbol}1`);
@@ -64,10 +66,9 @@ export default function AddBalanceModal({ open, onClose, user, onAdded }) {
                   razorpay_payment_id: response.razorpay_payment_id,
                   razorpay_order_id: response.razorpay_order_id,
                   razorpay_signature: response.razorpay_signature,
-                  amount: order.amount,
                 },
               });
-              toast.success(`🎉 ${local(amt)} added to your wallet!`);
+              toast.success(`🎉 ${inr} added to your wallet!`);
               onAdded && onAdded(result.balance);
               onClose();
               resolve();
@@ -117,7 +118,7 @@ export default function AddBalanceModal({ open, onClose, user, onAdded }) {
         <div>
           <div className="text-xs font-bold uppercase mb-2">Quick amounts</div>
           <div className="flex flex-wrap gap-2">
-            {QUICK_AMOUNTS.map(c => (
+            {chips.map(c => (
               <button
                 key={c}
                 onClick={() => setAmount(String(c))}
@@ -145,8 +146,8 @@ export default function AddBalanceModal({ open, onClose, user, onAdded }) {
         {/* Summary */}
         {amt > 0 && (
           <div className="brut p-4 bg-[#A0F04D] flex items-center justify-between">
-            <span className="font-bold text-sm">You will add</span>
-            <span className="font-comic text-3xl">{local(amt)}</span>
+            <span className="font-bold text-sm">Razorpay charge</span>
+            <span className="font-comic text-3xl">{inr}</span>
           </div>
         )}
 
@@ -162,7 +163,7 @@ export default function AddBalanceModal({ open, onClose, user, onAdded }) {
             className="brut-btn px-6 py-3 bg-[#FFE156] text-black text-lg inline-flex items-center gap-2 disabled:opacity-50"
           >
             <PlusCircle size={18} strokeWidth={3} />
-            {loading ? 'Processing...' : `Add ${amt > 0 ? local(amt) : 'Balance'}`}
+            {loading ? 'Processing...' : `Add ${amt > 0 ? inr : 'Balance'}`}
           </button>
         </div>
       </div>

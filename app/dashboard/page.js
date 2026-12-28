@@ -224,6 +224,8 @@ export default function DashboardPage() {
   const [authOpen, setAuthOpen]       = useState(false);
   const [investTarget, setInvestTarget] = useState(null);
   const [addBalOpen, setAddBalOpen]   = useState(false);
+  const [legacyBalance, setLegacyBalance] = useState(0);
+  const [checking, setChecking] = useState(false);
   const [walletBalance, setWalletBalance] = useState(0);
   const [notes, setNotes]             = useState([]);
 
@@ -240,6 +242,7 @@ export default function DashboardPage() {
       setInvested(b.invested || 0);
       setNotes(n.notifications || []);
       setWalletBalance(w.balance || 0);
+      setLegacyBalance(w.legacyBalance || 0);
     } catch (e) { /* not logged in */ }
   }, []);
 
@@ -347,6 +350,16 @@ export default function DashboardPage() {
         {/* ── Payment history ── */}
         <div>
           <h2 className="font-comic text-3xl mb-3">Your payments</h2>
+          {legacyBalance > 0 && <p className="mb-4">Previous wallet balance of ₹{legacyBalance} is preserved separately pending verification.</p>}
+          <button disabled={checking} className="brut-btn p-3 mb-5" onClick={async () => {
+            setChecking(true);
+            try {
+              const result = await api('/me/payments/reconcile', { method: 'POST' });
+              await load();
+              toast.success(result.receipts.length ? 'Updated your payments.' : 'No new captured payments found.');
+            } catch (err) { toast.error(err.message); }
+            finally { setChecking(false); }
+          }}>{checking ? 'Checking…' : 'Check pending Razorpay payments'}</button>
           {investments.length === 0 ? (
             <div className="brut p-6 bg-white font-bold">
               No payments yet. <a href="/#leaderboard" className="underline">Pay to climb, or donate to someone →</a>

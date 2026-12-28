@@ -5,27 +5,16 @@ import { Shield, LogOut, RefreshCw } from 'lucide-react';
 import { StatBox } from '@/components/brut';
 import { api, fmt, useAuth } from '@/lib/client';
 
-function LoginGate({ onAuthed }) {
-  const [form, setForm] = useState({ email: '', password: '' });
-  const [loading, setLoading] = useState(false);
-  const submit = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    try {
-      const d = await api('/auth/login', { method: 'POST', body: form });
-      if (d.user.role !== 'admin') throw new Error('This account is not an admin account');
-      onAuthed(d.token, d.user);
-    } catch (err) { toast.error(err.message); } finally { setLoading(false); }
-  };
+function LoginGate() {
   return (
-    <div className="min-h-screen flex items-center justify-center p-6">
-      <form onSubmit={submit} className="brut-lg bg-white p-6 w-full max-w-md space-y-4">
-        <div className="flex items-center gap-2"><Shield size={22} strokeWidth={3} /><div className="font-comic text-3xl">Admin login</div></div>
-        <input type="email" value={form.email} onChange={e => setForm(f => ({ ...f, email: e.target.value }))} placeholder="admin email" className="brut w-full p-3 outline-none" />
-        <input type="password" value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} placeholder="password" className="brut w-full p-3 outline-none" />
-        <button type="submit" disabled={loading} className="brut-btn w-full py-3 bg-[#FFE156] text-lg">{loading ? 'Checking...' : 'Enter dashboard →'}</button>
-        <a href="/" className="block text-center text-xs font-bold underline">← back to site</a>
-      </form>
+    <div className="min-h-screen grid place-items-center p-6">
+      <section className="brut-lg p-7 max-w-md space-y-5">
+        <h1 className="flex items-center gap-2 font-comic text-3xl"><Shield /> Admin access</h1>
+        <p>Sign in with the authorized Google account to manage PayToTrend.</p>
+        <a href="/api/auth/google" onClick={() => sessionStorage.setItem('dc_after_login', '/admin')}
+          className="brut-btn block text-center py-3">Continue with Google</a>
+        <a href="/" className="block text-center underline">Back to leaderboard</a>
+      </section>
     </div>
   );
 }
@@ -33,13 +22,14 @@ function LoginGate({ onAuthed }) {
 const TABS = ['Overview', 'Listings', 'Payments', 'Users', 'Connects'];
 
 export default function AdminPage() {
-  const { user, ready, login, logout } = useAuth();
+  const { user, ready, logout } = useAuth();
   const [tab, setTab] = useState('Overview');
   const [overview, setOverview] = useState(null);
   const [listings, setListings] = useState([]);
   const [contributions, setContributions] = useState([]);
   const [users, setUsers] = useState([]);
   const [connects, setConnects] = useState([]);
+  const [gateway, setGateway] = useState('');
   const [busy, setBusy] = useState(false);
 
   const loadTab = useCallback(async (t) => {
@@ -56,7 +46,7 @@ export default function AdminPage() {
   useEffect(() => { if (user?.role === 'admin') loadTab(tab); }, [user, tab, loadTab]);
 
   if (!ready) return <div className="p-10 font-comic text-3xl">Loading...</div>;
-  if (!user || user.role !== 'admin') return <LoginGate onAuthed={(t, u) => login(t, u)} />;
+  if (!user || user.role !== 'admin') return <LoginGate />;
 
   const updateListing = async (id, patch) => {
     try {
@@ -99,10 +89,20 @@ export default function AdminPage() {
           <div className="mt-5 space-y-5">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <StatBox color="#FFE156" label="Total trending" value={fmt(overview.totalRaised)} sub={`${overview.totalBackers || 0} payments`} />
-              <StatBox color="#A0F04D" label="Active profiles" value={overview.totalListings} sub="on the ranking board" />
+              <StatBox color="#A0F04D" label="Active profiles" value={overview.liveBattles} sub="on the ranking board" />
               <StatBox color="#4DD4E6" label="Registered users" value={overview.users} sub={`${overview.connects} connect requests`} />
               <StatBox color="#B285FF" label="Platform volume" value={fmt(overview.totalRaised)} sub="paid visibility" />
               <StatBox color="#FF5DA2" label="Listings" value={overview.totalListings} sub={`${overview.rejected} rejected`} />
+            </div>
+            <div className="flex gap-4 items-center flex-wrap">
+              <button className="brut-btn p-3" onClick={async () => {
+                setGateway('Checking…');
+                try {
+                  const result = await api('/admin/gateway');
+                  setGateway(result.live ? 'Razorpay connected · Live' : 'Razorpay connected · Test');
+                } catch { setGateway('Could not verify Razorpay credentials.'); }
+              }}>Check Razorpay</button>
+              <span role="status">{gateway}</span>
             </div>
             <div className="grid md:grid-cols-2 gap-4">
               <div className="brut p-4 bg-white">

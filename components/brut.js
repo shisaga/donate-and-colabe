@@ -22,7 +22,7 @@ export function Modal({ open, onClose, children, wide, title = '🔥 Pay To Tren
       <div className={`brut-lg bg-white ${wide ? 'max-w-2xl' : 'max-w-md'} w-full my-3 sm:my-8 max-h-[94vh] overflow-y-auto`} onClick={e => e.stopPropagation()}>
         <div className="flex justify-between items-center gap-2 border-b-3 border-black bg-[#FFE156] p-3 sticky top-0 z-10" style={{ borderBottomWidth: 3 }}>
           <div className="font-comic text-lg sm:text-2xl px-1 leading-tight">{title}</div>
-          <button onClick={onClose} className="brut-btn w-9 h-9 is-light bg-white flex items-center justify-center flex-shrink-0"><X size={16} strokeWidth={3} /></button>
+          <button aria-label="Close dialog" onClick={onClose} className="brut-btn w-9 h-9 is-light bg-white flex items-center justify-center flex-shrink-0"><X size={16} strokeWidth={3} /></button>
         </div>
         <div className="p-3 sm:p-5">{children}</div>
       </div>
