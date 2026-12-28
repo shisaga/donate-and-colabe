@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { Flame, Swords } from 'lucide-react';
 import { Modal } from './brut';
 import { api } from '@/lib/client';
-import { toBase, formatMoney } from '@/lib/money';
+import { toBase, formatMoney, currencyOf } from '@/lib/money';
 import { useMoney } from '@/lib/currency';
 
 function loadRazorpayScript() {
@@ -54,7 +54,12 @@ function openRazorpayModal({ key, order_id, amount, currency, description, name,
 }
 
 export default function InvestModal({ open, onClose, listing, onDone, user, mode = 'SELF_PAY', targetRank = 1 }) {
-  const { currency, money, local, chips, conf } = useMoney();
+  const { currency: displayCurrency, money } = useMoney();
+  const [international, setInternational] = useState(false);
+  const currency = international ? 'USD' : displayCurrency;
+  const conf = currencyOf(currency);
+  const chips = conf.chips;
+  const local = value => formatMoney(value, currency);
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
   const [quote, setQuote] = useState(null);
@@ -66,6 +71,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
     if (!open) return;
     let active = true;
     setPublicBooster('');
+    setInternational(false);
     setIdentities([]);
     api('/me/boost-identities').then(d => { if (active) setIdentities(d.choices); }).catch(() => {});
     setBalance(0);
@@ -91,7 +97,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
       })
       .catch(() => { if (active) setQuoteError(true); });
     return () => { active = false; };
-  }, [open, listing, rank, currency]);
+  }, [open, listing, rank, currency, international]);
 
   if (!listing) return null;
 
@@ -125,6 +131,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
       listingId: listing.id,
       amount: amt,
       currency,
+      checkoutCurrency: international && !wallet ? 'USD' : 'INR',
       kind: fan ? 'FAN' : 'SELF_PAY',
       targetRank: rank,
       plan: 'weekly',
@@ -140,6 +147,9 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
         return;
       }
       const order = await api('/create-order', { method: 'POST', body: payload });
+      if (order.currency !== payload.checkoutCurrency || order.amount !== (international ? amt : charge) * 100) {
+        throw new Error('The checkout amount changed. Please review your boost again.');
+      }
       await loadRazorpayScript();
       const key = order.key_id || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
       if (!key) throw new Error('Razorpay key is missing');
@@ -209,6 +219,19 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
           </div>
         </div>
 
+        <fieldset className="space-y-2" disabled={loading}>
+          <legend className="text-xs font-bold uppercase">Checkout</legend>
+          <div className="flex gap-2 flex-wrap">
+            {[false,true].map(usd=><button key={String(usd)} type="button" aria-pressed={international===usd}
+              className={'brut-btn px-3 py-2 text-sm '+(international===usd?'bg-[#FFE156]':'bg-white')}
+              onClick={()=>{if (international!==usd) {setQuote(null); setAmount(''); setInternational(usd);}}}>
+              {usd?'PayPal · USD':'Razorpay · INR'}
+            </button>)}
+          </div>
+          {international && <p className="text-xs font-semibold">
+            For overseas buyers. Choose PayPal in Razorpay Checkout if available. Each US dollar adds ₹{conf.rateToInr} to the ranking. PayPal may charge for currency conversion.
+          </p>}
+        </fieldset>
         <div>
           <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
             <div className="text-xs font-bold uppercase">Your boost ({currency}) · Minimum {quote ? local(minimum(quote.minBid)) : '…'}</div>
@@ -238,21 +261,21 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
         </div>
         <div className="brut p-4 bg-[#4DD4E6] space-y-1 text-sm font-bold">
           <div className="flex justify-between"><span>New ranking total</span><span>{money((quote?.myAmount || 0) + charge)}</span></div>
-          <div className="flex justify-between text-xl pt-2 border-t-2 border-black"><span>Razorpay charge</span><span>{formatMoney(charge, 'INR')}</span></div>
+          <div className="flex justify-between text-xl pt-2 border-t-2 border-black"><span>Razorpay charge</span><span>{international ? local(amt)+' USD' : formatMoney(charge, 'INR')}</span></div>
         </div>
         <p className="text-xs font-semibold">
-          One INR payment boosts your lifetime category rank and counts toward events active when credited. Rankings may change. If checkout is interrupted, check pending payments in My stats before paying again.
+          Each payment boosts your category rank and counts toward events active when credited. Rankings may change. If checkout is interrupted, check pending payments in My stats before paying again.
           {' '}Owners have 24 hours from listing or first joining a live event to remove their entry. Removal refunds every boost to its original payment method. Bank processing can take several working days.
         </p>
         <div className="flex justify-end flex-wrap gap-3">
           <button onClick={onClose} className="brut-btn px-4 py-2 is-light">Cancel</button>
-          {balance > 0 && <button disabled={loading || !valid || balance < charge || !requestId}
+          {!international && balance > 0 && <button disabled={loading || !valid || balance < charge || !requestId}
             className="brut-btn py-2 px-3 bg-[#A0F04D] disabled:opacity-50" onClick={() => submit(true)}>
             Pay {formatMoney(charge, 'INR')} from wallet ({formatMoney(balance, 'INR')} available)
           </button>}
           <button onClick={() => submit()} disabled={loading || !valid} className="brut-btn px-5 py-3 bg-[#FF5DA2] inline-flex items-center gap-2 disabled:opacity-50">
             <Flame size={18} strokeWidth={3} />
-            {loading ? 'Processing...' : 'Pay ' + formatMoney(charge, 'INR')}
+            {loading ? 'Processing...' : international ? 'Continue · '+local(amt)+' USD' : 'Pay ' + formatMoney(charge, 'INR')}
           </button>
         </div>
       </div>

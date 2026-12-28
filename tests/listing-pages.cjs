@@ -47,6 +47,10 @@ async function run(){
     await page.getByText('Make cover',{exact:true}).click();
     for(let i=0;i<2;i++)await page.getByText('Continue →',{exact:true}).click();
     await page.getByText('List & review boost →').click();
+    await page.getByRole('button',{name:'PayPal · USD'}).click();
+    await page.getByRole('button',{name:'Continue · $1 USD'}).waitFor();
+    await page.getByRole('button',{name:'Razorpay · INR'}).click();
+    await page.getByRole('button',{name:'Pay ₹1',exact:true}).waitFor();
     const credit = page.getByLabel('Show my boost as');
     assert.equal(await credit.inputValue(),'');
     await credit.selectOption({label:'Tester'});

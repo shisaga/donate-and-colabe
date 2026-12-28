@@ -22,7 +22,7 @@ class TestRazorpay {
       if (refunds.has(id)) throw Error('duplicate provider refund');
       const payment = await this.payments.fetch(id);
       if (payment.amount !== data.amount || !data.receipt) throw Error('invalid refund');
-      const result = {id:'rfnd_'+id, payment_id:id, currency:'INR', amount:data.amount, status:'processed'};
+      const result = {id:'rfnd_'+id, payment_id:id, currency:payment.currency, amount:data.amount, status:'processed'};
       refunds.set(id,result);
       if (data.amount === 300) throw Error('Simulated lost response after refund');
       return result;
@@ -30,7 +30,7 @@ class TestRazorpay {
     fetch: async id => {
       const order_id = 'order_' + id.slice(4,36);
       const {amount, currency} = orders.get(order_id);
-      return { id, order_id, amount: id.endsWith('mismatch') ? 1 : amount, currency,
+      return { id, order_id, amount: id.endsWith('mismatch') ? 1 : amount, currency: id.endsWith('wrongfx') ? 'INR' : currency,
         captured: !id.endsWith('pending'), status: id.endsWith('pending') ? 'authorized' : 'captured' };
     },
   };

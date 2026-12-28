@@ -201,6 +201,29 @@ async function run() {
     assert.equal((await request('/stats',200)).totalRaised,0);
     assert.equal(await db.collection('payments').countDocuments({kind:'TOPUP',status:'SUCCESS'}),2);
     console.log('24-hour first event entry, expiry, owner checks, retries, late capture, wallet and Razorpay refunds passed.');
+    const entry = (await request('/me/listings',200,a.token)).listings[0];
+    const usd = {listingId:entry.id, currency:'USD', checkoutCurrency:'USD', amount:2};
+    await request('/create-order',400,b.token,{...usd,currency:'INR'});
+    await request('/create-order',400,b.token,{...usd,method:'wallet'});
+    await request('/me/wallet/topup',400,b.token,usd);
+    const international = await request('/create-order',200,b.token,usd);
+    assert.equal(international.amount,200);
+    assert.equal(international.currency,'USD');
+    await request('/verify-payment',409,b.token,checkout(international,'wrongfx'));
+    await request('/verify-payment',409,b.token,checkout(international,'mismatch'));
+    const captured=await request('/verify-payment',200,b.token,checkout(international));
+    assert.equal(captured.totalRaised,166);
+    assert.equal((await request('/verify-payment',200,b.token,checkout(international))).duplicate,true);
+    const charge=await db.collection('contributions').findOne({listingId:entry.id});
+    assert.equal(charge.checkoutCurrency,'USD');
+    assert.equal(charge.checkoutMinor,200);
+    await request('/listings/'+entry.id+'/withdraw',200,a.token,{confirm:entry.id});
+    for (let i=0; i<60; i++) {
+      if (await db.collection('payments').findOne({listingId:entry.id,status:'REFUNDED'})) break;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.equal(await db.collection('payments').countDocuments({listingId:entry.id,status:'REFUNDED',checkoutMinor:200}),1);
+    console.log('USD checkout, mismatched currency rejection, INR ranking, idempotent credit and original USD refund passed.');
   } finally {
     server.kill();
     await db.dropDatabase();

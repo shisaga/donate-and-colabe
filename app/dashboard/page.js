@@ -437,7 +437,7 @@ export default function DashboardPage() {
                   {i.status === 'REFUNDED' && <span>{i.provider === 'WALLET' ? 'Returned to wallet' : 'Refund processed · bank credit may take time'}</span>}
                   {i.status === 'REFUND_PENDING' && <span>Refund pending</span>}
                   {i.status === 'REFUND_REVIEW' && <span>Refund needs review · support@paytotrend.com</span>}
-                  <span>{money(i.amount)} • {new Date(i.createdAt).toLocaleDateString()}</span>
+                  <span>{i.checkoutCurrency === 'USD' ? '$'+(i.checkoutMinor / 100).toFixed(2)+' USD' : money(i.amount)} • {new Date(i.createdAt).toLocaleDateString()}</span>
                 </div>
               ))}
             </div>
