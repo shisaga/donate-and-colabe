@@ -52,6 +52,18 @@ async function run() {
     await request('/admin/overview',401,'test');
     await request('/admin/overview',200,'test',null,'ptt_owner=proof');
     console.log('Admin allowlist, session binding, legacy role rejection passed.');
+    const initial = await request('/events',200);
+    const [weekly,monthly] = initial.events;
+    assert.ok(initial.events.every(event => event.state === 'live' && !event.leaders.length));
+    const stop = {kind:'weekly', state:weekly.state, from:weekly.from, revision:weekly.revision, action:'stopRenewal'};
+    await request('/admin/events',401,null,stop);
+    await request('/admin/events',403,a.token,stop);
+    await request('/admin/events',401,'test',stop);
+    const edit = (body, status=200) => request('/admin/events',status,'test',body,'ptt_owner=proof');
+    await edit({...stop,kind:'invalid'},400);
+    await edit(stop);
+    await edit(stop,409);
+    await edit({...stop,action:'renew',revision:1});
     const listing = {category:'creators',name:'Owner'};
     await request('/listings',200,a.token,listing);
     const { listing: second } = await request('/listings',200,b.token,{ ...listing,name:'Second' });
@@ -91,6 +103,28 @@ async function run() {
     assert.equal(recovered.receipts[0].balance,120);
     assert.equal((await request('/me/payments/reconcile',200,a.token,{})).receipts.length,0);
     assert.equal((await request('/rankings',200)).rankings[0].raised,102);
+    const scored = (await request('/events',200)).events;
+    for (const event of scored) {
+      assert.equal(event.leaders.length,1);
+      assert.equal(event.leaders[0].score,102);
+      assert.equal(event.leaders[0].id,second.id);
+      assert.ok(!JSON.stringify(event).includes('userId'));
+    }
+    assert.equal(scored[1].revision,monthly.revision);
+    await edit({...stop,action:'end',revision:2});
+    const ended = (await request('/events',200)).events[0];
+    assert.equal(ended.state,'ended');
+    await edit({...stop,state:'ended',revision:3,action:'schedule',start:Date.now()+60000});
+    const scheduled=(await request('/events',200)).events[0];
+    assert.equal(scheduled.state,'scheduled');
+    assert.equal(scheduled.winner.score,102);
+    await edit({...stop,state:'scheduled',revision:4,from:scheduled.from,action:'cancel'});
+    await edit({...stop,state:'off',revision:5,from:null,action:'schedule',start:null});
+    const fresh=(await request('/events',200)).events;
+    assert.equal(fresh[0].leaders.length,0);
+    assert.equal(fresh[1].leaders[0].score,102);
+    assert.equal((await request('/rankings',200)).rankings[0].raised,102);
+    console.log('Admin permissions, independent rounds, no duplicate boosts, top-ups excluded, restart and previous winner passed.');
     console.log('Paise conversion, wallet integrity, insufficient funds, recovery and duplicate prevention passed.');
   } finally {
     server.kill();

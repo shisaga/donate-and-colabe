@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Shield, LogOut, RefreshCw } from 'lucide-react';
+import Events from '@/components/Events';
 import { StatBox } from '@/components/brut';
 import { api, fmt, useAuth } from '@/lib/client';
 
@@ -11,7 +12,7 @@ function LoginGate() {
       <section className="brut-lg p-7 max-w-md space-y-5">
         <h1 className="flex items-center gap-2 font-comic text-3xl"><Shield /> Admin access</h1>
         <p>Sign in with the authorized Google account to manage PayToTrend.</p>
-        <a href="/api/auth/google" onClick={() => sessionStorage.setItem('dc_after_login', '/admin')}
+        <a href="/api/auth/google" onClick={() => sessionStorage.setItem('dc_after_login', location.hash === '#events' ? '/admin#events' : '/admin')}
           className="brut-btn block text-center py-3">Continue with Google</a>
         <a href="/" className="block text-center underline">Back to leaderboard</a>
       </section>
@@ -19,11 +20,12 @@ function LoginGate() {
   );
 }
 
-const TABS = ['Overview', 'Listings', 'Payments', 'Users', 'Connects'];
+const TABS = ['Overview', 'Events', 'Listings', 'Payments', 'Users', 'Connects'];
 
 export default function AdminPage() {
   const { user, ready, logout } = useAuth();
   const [tab, setTab] = useState('Overview');
+  const [eventRefresh, setEventRefresh] = useState(0);
   const [overview, setOverview] = useState(null);
   const [listings, setListings] = useState([]);
   const [contributions, setContributions] = useState([]);
@@ -33,6 +35,7 @@ export default function AdminPage() {
   const [busy, setBusy] = useState(false);
 
   const loadTab = useCallback(async (t) => {
+    if (t === 'Events') return;
     setBusy(true);
     try {
       if (t === 'Overview') setOverview(await api('/admin/overview'));
@@ -41,6 +44,13 @@ export default function AdminPage() {
       if (t === 'Users') setUsers((await api('/admin/users')).users || []);
       if (t === 'Connects') setConnects((await api('/admin/connects')).connects || []);
     } catch (e) { toast.error(e.message); } finally { setBusy(false); }
+  }, []);
+
+  useEffect(() => {
+    const selectTab = () => setTab(TABS.find(t => '#' + t.toLowerCase() === location.hash) || 'Overview');
+    selectTab();
+    window.addEventListener('hashchange', selectTab);
+    return () => window.removeEventListener('hashchange', selectTab);
   }, []);
 
   useEffect(() => { if (user?.role === 'admin') loadTab(tab); }, [user, tab, loadTab]);
@@ -69,7 +79,7 @@ export default function AdminPage() {
             </div>
           </div>
           <div className="flex gap-2">
-            <button onClick={() => loadTab(tab)} className="brut-btn px-3 py-2 bg-white text-black text-sm inline-flex items-center gap-1"><RefreshCw size={14} strokeWidth={3} /></button>
+            <button aria-label="Refresh tab" onClick={() => tab === 'Events' ? setEventRefresh(i => i + 1) : loadTab(tab)} className="brut-btn px-3 py-2 bg-white text-black text-sm inline-flex items-center gap-1"><RefreshCw size={14} strokeWidth={3} /></button>
             <a href="/" className="brut-btn px-3 py-2 bg-[#FFE156] text-black text-sm">Site</a>
             <button onClick={logout} className="brut-btn px-3 py-2 bg-[#FF5DA2] text-white text-sm inline-flex items-center gap-1"><LogOut size={14} strokeWidth={3} /></button>
           </div>
@@ -79,11 +89,16 @@ export default function AdminPage() {
       <div className="max-w-7xl mx-auto px-4 py-6">
         <div className="flex gap-2 overflow-x-auto pb-2">
           {TABS.map(t => (
-            <button key={t} onClick={() => setTab(t)} className={`brut-btn px-4 py-2 whitespace-nowrap text-sm ${tab === t ? 'is-active bg-black text-[#FFE156]' : 'is-light bg-white'}`}>{t}</button>
+            <button key={t} aria-pressed={t === tab} onClick={() => {
+              history.replaceState(null, '', '/admin#' + t.toLowerCase());
+              setTab(t);
+            }} className={`brut-btn px-4 py-2 whitespace-nowrap text-sm ${tab === t ? 'is-active bg-black text-[#FFE156]' : 'is-light bg-white'}`}>{t}</button>
           ))}
         </div>
 
         {busy && <div className="mt-4 font-bold text-sm">Loading...</div>}
+
+        {tab === 'Events' && <Events admin refreshKey={eventRefresh}/>}
 
         {tab === 'Overview' && overview && (
           <div className="mt-5 space-y-5">

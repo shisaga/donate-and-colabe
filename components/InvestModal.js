@@ -223,7 +223,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
           <div className="flex justify-between text-xl pt-2 border-t-2 border-black"><span>Razorpay charge</span><span>{formatMoney(charge, 'INR')}</span></div>
         </div>
         <p className="text-xs font-semibold">
-          PayToTrend charges once in INR for placement. Rankings may change. If checkout is interrupted, check pending payments in My stats before paying again.
+          One INR payment boosts your lifetime category rank and counts toward events active when credited. Rankings may change. If checkout is interrupted, check pending payments in My stats before paying again.
         </p>
         <div className="flex justify-end flex-wrap gap-3">
           <button onClick={onClose} className="brut-btn px-4 py-2 is-light">Cancel</button>

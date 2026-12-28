@@ -1,5 +1,6 @@
 import './globals.css';
 import './home.css';
+import './events.css';
 import Script from 'next/script';
 import { Analytics } from '@vercel/analytics/react';
 import { Toaster } from 'sonner';

@@ -1,3 +1,4 @@
+import { readEvents, updateEvent } from '@/lib/events.mjs';
 import { NextResponse } from 'next/server';
 import { MongoClient } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
@@ -16,7 +17,6 @@ const DB_NAME = process.env.DB_NAME || 'donate_colab';
 
 const MIN_INCREMENT = 1;                   // no minimum pay — ₹1 is enough to enter or overtake
 const PLATFORM_FEE_PCT = 0;                // no platform fee — pay only the bid
-const COMPETITION_PERIOD_MS = 24 * 60 * 60 * 1000; // unused: ranking never expires
 const FREE_LISTING_LIMIT = 100;
 
 // Legacy split kept only so old admin records still render. Not part of PayToTrend.
@@ -435,6 +435,7 @@ async function initialize(db) {
       ensureIndex('sessions', { token: 1 }, { unique: true }),
       ensureIndex('sessions', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
       ensureIndex('limits', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      ensureIndex('payments', { status: 1, creditedAt: 1 }),
       ensureIndex('payments', { userId: 1, status: 1 }),
     ]);
   })().catch(err => { initialization = null; throw err; });
@@ -534,6 +535,8 @@ async function handler(request, context) {
       const ip = (request.headers.get('x-real-ip') || 'local').split(',')[0];
       if (await rateLimited(db, 'login:' + ip, 20)) return json({ error: 'Try again in a minute.' }, 429);
     }
+
+    if (path === '/events' && method === 'GET') return json(await readEvents(db));
 
     if (path === '/health' && method === 'GET') {
       const topology = await db.command({ hello: 1 });
@@ -1013,6 +1016,10 @@ async function handler(request, context) {
       const user = await currentUser(db, request);
       if (!user) return json({ error: 'Unauthorized' }, 401);
       if (user.role !== 'admin') return json({ error: 'Admin access only' }, 403);
+
+      if (path === '/admin/events' && method === 'POST') {
+        return json(await updateEvent(db, await request.json(), user.id));
+      }
 
       if (path === '/admin/overview' && method === 'GET') {
         const t = await totals(db);

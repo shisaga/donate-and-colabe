@@ -34,6 +34,7 @@ export function Header({ user, onLogin, onLogout, onSubmit, onSaved, onBoard, co
   const links = (
     <>
       <a href="#leaderboard" onClick={onBoard}>Leaderboard</a>
+      <a href="#events">Events</a>
       <a href="#how">How it works</a>
       <a href="#leaderboard" onClick={onSaved}><Heart size={16} fill={count ? '#ff60aa' : 'none'} /> Saved{count > 0 && ' (' + count + ')'}</a>
     </>
@@ -55,6 +56,7 @@ export function Header({ user, onLogin, onLogout, onSubmit, onSaved, onBoard, co
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="nav-menu">
               <DropdownMenuItem asChild><a href="#leaderboard" onClick={onBoard}>Leaderboard</a></DropdownMenuItem>
+              <DropdownMenuItem asChild><a href="#events">Events</a></DropdownMenuItem>
               <DropdownMenuItem asChild><a href="#how">How it works</a></DropdownMenuItem>
               <DropdownMenuItem asChild><a href="#leaderboard" onClick={onSaved}><Heart size={16}/> Saved ({count})</a></DropdownMenuItem>
               <DropdownMenuItem onSelect={onSubmit}><Plus size={16}/> Add profile</DropdownMenuItem>

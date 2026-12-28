@@ -5,6 +5,7 @@ import { ChevronRight, Copy, Share2, Zap } from 'lucide-react';
 import { Modal } from '@/components/brut';
 import { Header, Hero, HowItWorks, Ticker } from '@/components/Spotlight';
 import Leaderboard, { Avatar } from '@/components/Leaderboard';
+import Events from '@/components/Events';
 import AuthModal from '@/components/AuthModal';
 import InvestModal from '@/components/InvestModal';
 import ProfilePicker from '@/components/ProfilePicker';
@@ -253,6 +254,7 @@ function App() {
   const { user, login, logout } = useAuth();
   const [categories, setCategories] = useState([]);
   const [stats, setStats] = useState({});
+  const [eventRefresh, setEventRefresh] = useState(0);
   const [activity, setActivity] = useState([]);
   const [rankings, setRankings] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -389,6 +391,7 @@ function App() {
   };
 
   const afterMoney = listing => {
+    setEventRefresh(i => i + 1);
     setFilter({ category: listing.category, query: '' });
     setRankCard(listing);
     reload();
@@ -405,6 +408,7 @@ function App() {
         onSaved={() => setFilter({ category: 'saved', query: '' })}/>
       <Hero onSubmit={add} onBoard={onBoard}/>
       <Ticker activity={activity}/>
+      <Events refreshKey={eventRefresh}/>
       <Leaderboard rankings={rankings} categories={categories} loading={loading} error={error} onRetry={reload}
         user={user} saved={saved} filter={filter} onFilter={setFilter} onSave={toggleSave}
         onSubmit={openList} onBoost={openBoost} onCompete={openCompete} onShare={setRankCard}/>
