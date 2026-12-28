@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Shield, LogOut, RefreshCw } from 'lucide-react';
+import { Shield, LogOut, RefreshCw, Users } from 'lucide-react';
 import Events from '@/components/Events';
 import { StatBox } from '@/components/brut';
 import { api, fmt, useAuth } from '@/lib/client';
@@ -20,11 +20,57 @@ function LoginGate() {
   );
 }
 
+function AdminPresence({ refreshKey }) {
+  const [snapshot, setSnapshot] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let current = true, pending = false;
+    async function refresh() {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const data = await api('/admin/presence');
+        if (current) {
+          setSnapshot(data);
+          setFailed(false);
+        }
+      } catch {
+        if (current) setFailed(true);
+      } finally { pending = false; }
+    }
+    refresh();
+    const timer = setInterval(refresh, 10000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      current = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [refreshKey]);
+  return (
+    <section aria-label="Live visitors" className="mb-5 flex flex-wrap items-center gap-x-5 gap-y-2 border-[3px] border-black rounded-xl bg-white p-4 shadow-[4px_4px_0_black]">
+      <div className="flex items-center gap-3">
+        <span className="flex items-center gap-2 px-3 py-1 rounded-full border-2 border-black text-xs font-bold uppercase bg-[#b5fa75]">
+          <Users size={16} strokeWidth={2.5}/> Live visitors
+        </span>
+        <strong className="text-3xl tabular-nums" aria-live="polite">
+          {failed || !snapshot ? '—' : snapshot.online.toLocaleString('en-US')}
+        </strong>
+      </div>
+      <p className="text-sm font-medium">Browsers active in the last 60 seconds, including guests. Admin pages don’t count.</p>
+      <span className="text-xs font-semibold sm:ml-auto">
+        {failed ? 'Count unavailable · Retrying' : snapshot ? 'Updated ' + new Date(snapshot.at).toLocaleTimeString() + ' · Every 10s' : 'Checking…'}
+      </span>
+    </section>
+  );
+}
+
 const TABS = ['Overview', 'Events', 'Listings', 'Payments', 'Users', 'Connects'];
 
 export default function AdminPage() {
   const { user, ready, logout } = useAuth();
   const [tab, setTab] = useState('Overview');
+  const [presenceRefresh, setPresenceRefresh] = useState(0);
   const [eventRefresh, setEventRefresh] = useState(0);
   const [overview, setOverview] = useState(null);
   const [listings, setListings] = useState([]);
@@ -70,7 +116,7 @@ export default function AdminPage() {
   return (
     <div className="min-h-screen">
       <header className="border-b-4 border-black bg-black text-[#FFE156]">
-        <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Shield size={24} strokeWidth={3} />
             <div>
@@ -79,7 +125,11 @@ export default function AdminPage() {
             </div>
           </div>
           <div className="flex gap-2">
-            <button aria-label="Refresh tab" onClick={() => tab === 'Events' ? setEventRefresh(i => i + 1) : loadTab(tab)} className="brut-btn px-3 py-2 bg-white text-black text-sm inline-flex items-center gap-1"><RefreshCw size={14} strokeWidth={3} /></button>
+            <button aria-label="Refresh tab" onClick={() => {
+              setPresenceRefresh(i => i + 1);
+              if (tab === 'Events') setEventRefresh(i => i + 1);
+              else loadTab(tab);
+            }} className="brut-btn px-3 py-2 bg-white text-black text-sm inline-flex items-center gap-1"><RefreshCw size={14} strokeWidth={3} /></button>
             <a href="/" className="brut-btn px-3 py-2 bg-[#FFE156] text-black text-sm">Site</a>
             <button onClick={logout} className="brut-btn px-3 py-2 bg-[#FF5DA2] text-white text-sm inline-flex items-center gap-1"><LogOut size={14} strokeWidth={3} /></button>
           </div>
@@ -87,6 +137,7 @@ export default function AdminPage() {
       </header>
 
       <div className="max-w-7xl mx-auto px-4 py-6">
+        <AdminPresence refreshKey={presenceRefresh}/>
         <div className="flex gap-2 overflow-x-auto pb-2">
           {TABS.map(t => (
             <button key={t} aria-pressed={t === tab} onClick={() => {

@@ -76,13 +76,31 @@ async function run(){
     }
     await page.locator('.monthly .event-face').click();
     assert.equal(await page.locator('.monthly .event-face').getAttribute('aria-expanded'),'true');
+    // Check the public abbreviation against a known count in this disposable database.
+    const visitors=db.collection('presence');
+    await visitors.insertMany(Array.from({length:1233},(_,i)=>({_id:'demo-'+i,expiresAt:new Date(Date.now()+60000)})));
+    await page.reload();
+    await page.waitForFunction(()=>document.querySelector('.live span')?.textContent === '1.2K');
     await page.goto(origin+'/admin');
     await page.getByText('Continue with Google').waitFor();
+    assert.equal((await page.request.get(origin+'/api/admin/presence')).status(),401);
+    assert.equal(await page.getByRole('region',{name:'Live visitors'}).count(),0);
     await page.context().addCookies([{name:'ptt_owner',value:proof,url:origin,httpOnly:true}]);
     await page.evaluate(t=>localStorage.setItem('dc_token',t),token);
     await page.goto(origin+'/admin#events');
     await page.reload();
     await page.getByRole('button',{name:'Events',exact:true,pressed:true}).waitFor();
+    const live=page.getByRole('region',{name:'Live visitors'});
+    await live.getByText('1,234',{exact:true}).waitFor();
+    assert.equal(await live.evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
+    if(process.env.EVENT_SHOTS) await live.screenshot({path:'.cache/admin-live-test.png'});
+    await visitors.deleteMany({});
+    await page.getByRole('button',{name:'Refresh tab'}).click();
+    await live.getByText('0',{exact:true}).waitFor();
+    assert.equal(await visitors.countDocuments(),0);
+    await visitors.insertOne({_id:'other-browser',expiresAt:new Date(Date.now()+60000)});
+    await live.getByText('1',{exact:true}).waitFor({timeout:16000});
+    console.log('Public 1.2K, admin 1,234, access control, zero, manual and automatic refresh passed.');
     const week=page.locator('.weekly');
     const action=async label=>week.getByRole('button',{name:label,exact:true}).click();
     await action('Stop after this round');

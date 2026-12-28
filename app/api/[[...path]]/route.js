@@ -404,6 +404,11 @@ async function rateLimited(db, key, max) {
   return result.count > max;
 }
 
+// TTL deletion may lag, so both views filter against the same cutoff.
+function activeBrowsers(db, at) {
+  return db.collection('presence').countDocuments({ expiresAt: { $gt: new Date(at) } });
+}
+
 function json(data, status = 200) {
   return NextResponse.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } });
 }
@@ -506,8 +511,7 @@ async function handler(request, context) {
         }
         await presence.insertOne({ _id: id, expiresAt });
       }
-      // MongoDB TTL cleanup is asynchronous. Exclude expired records immediately.
-      const online = await presence.countDocuments({ expiresAt: { $gt: new Date(now) } });
+      const online = await activeBrowsers(db, now);
       const response = json({ online });
       response.cookies.set('ptt_online', id, {
         httpOnly: true, secure: url.protocol === 'https:', sameSite: 'strict', path: '/api/presence', maxAge: 120,
@@ -1050,6 +1054,11 @@ async function handler(request, context) {
       const user = await currentUser(db, request);
       if (!user) return json({ error: 'Unauthorized' }, 401);
       if (user.role !== 'admin') return json({ error: 'Admin access only' }, 403);
+
+      if (path === '/admin/presence' && method === 'GET') {
+        const at = Date.now();
+        return json({ online: await activeBrowsers(db, at), at });
+      }
 
       if (path === '/admin/events' && method === 'POST') {
         const result = await updateEvent(db, await request.json(), user.id);
