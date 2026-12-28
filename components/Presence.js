@@ -50,9 +50,18 @@ const compactCount = new Intl.NumberFormat('en-US', { notation: 'compact', maxim
 
 export function LiveCount() {
   const count = useContext(Online);
+  const [showDetails, setShowDetails] = useState(false);
+  const explanation = count == null ? 'Live leaderboard' :
+    count.toLocaleString('en-US') + ' active browser' + (count === 1 ? '' : 's') + ' in the past minute × 1,200 points';
   return (
-    <span className="live" title={count == null ? 'Live leaderboard' : count.toLocaleString('en-US') + ' active browsers in the past minute, including guests'}>
-      Live{count != null && <><i aria-hidden="true"/><span>{compactCount.format(count)}</span></>}
-    </span>
+    <div className="trend-points">
+      <button type="button" className="live" title={explanation} disabled={count == null}
+        aria-expanded={showDetails && count != null} onClick={()=>setShowDetails(v=>!v)}
+        onBlur={()=>setShowDetails(false)} onKeyDown={e=>{if(e.key==='Escape') setShowDetails(false)}}>
+        <i aria-hidden="true"/>Trend points
+        {count != null && <span>{compactCount.format(count * 1200)}</span>}
+      </button>
+      {showDetails && count != null && <small>{explanation}</small>}
+    </div>
   );
 }

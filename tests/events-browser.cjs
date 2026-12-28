@@ -44,12 +44,17 @@ async function run(){
     await page.route('**/*',r=>r.request().url().startsWith(origin+'/') ? r.continue():r.abort());
     await page.goto(origin+'/#events');
     await page.getByText('Welcome to PayToTrend',{exact:true}).waitFor();
-    await page.waitForFunction(()=>document.querySelector('.live span')?.textContent === '1');
+    await page.waitForFunction(()=>document.querySelector('.live span')?.textContent === '1.2K');
+    await page.locator('.live').click();
+    assert.match(await page.locator('.trend-points small').innerText(),/1 active browser .*1,200 points/);
+    await page.keyboard.press('Escape');
     const pulse = () => page.context().request.post(origin+'/api/presence', {headers:{'X-PTT-Presence':'1'}});
     assert.deepEqual(await (await pulse()).json(),{online:1});
     const guest=await browser.newContext();
     assert.equal((await guest.request.post(origin+'/api/presence')).status(),400);
     assert.deepEqual(await (await guest.request.post(origin+'/api/presence', {headers:{'X-PTT-Presence':'1'}})).json(),{online:2});
+    await page.reload();
+    await page.waitForFunction(()=>document.querySelector('.live span')?.textContent === '2.4K');
     const cookie=(await guest.cookies()).find(c=>c.name==='ptt_online');
     assert.ok(cookie.httpOnly);
     await db.collection('presence').updateOne({_id:cookie.value},{$set:{expiresAt:new Date(0)}});
@@ -80,7 +85,7 @@ async function run(){
     const visitors=db.collection('presence');
     await visitors.insertMany(Array.from({length:1233},(_,i)=>({_id:'demo-'+i,expiresAt:new Date(Date.now()+60000)})));
     await page.reload();
-    await page.waitForFunction(()=>document.querySelector('.live span')?.textContent === '1.2K');
+    await page.waitForFunction(()=>document.querySelector('.live span')?.textContent === '1.5M');
     await page.goto(origin+'/admin');
     await page.getByText('Continue with Google').waitFor();
     assert.equal((await page.request.get(origin+'/api/admin/presence')).status(),401);
@@ -100,7 +105,7 @@ async function run(){
     assert.equal(await visitors.countDocuments(),0);
     await visitors.insertOne({_id:'other-browser',expiresAt:new Date(Date.now()+60000)});
     await live.getByText('1',{exact:true}).waitFor({timeout:16000});
-    console.log('Public 1.2K, admin 1,234, access control, zero, manual and automatic refresh passed.');
+    console.log('Trend points 1.2K, 2.4K and 1.5M, exact admin count, access control, zero and refresh passed.');
     const week=page.locator('.weekly');
     const action=async label=>week.getByRole('button',{name:label,exact:true}).click();
     await action('Stop after this round');
