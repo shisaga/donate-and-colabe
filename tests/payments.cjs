@@ -44,6 +44,14 @@ async function run() {
     await request('/auth/register', 403, null, auth);
     const a = await request('/auth/register', 200, null, {...auth, email:'a@example.test'});
     const b = await request('/auth/register', 200, null, {...auth, email:'b@example.test'});
+    await request('/cron/updates', 401);
+    await request('/unsubscribe', 400, null, {token: 'invalid'});
+    await request('/me/email-updates', 401, null, {enabled: true});
+    await request('/me/email-updates', 403, a.token, {enabled: true});
+    await request('/me/email-updates', 200, a.token, {enabled: false});
+    assert.equal((await request('/auth/me', 200, a.token)).user.emailUpdates, false);
+    await db.collection('users').updateOne({id:a.user.id}, {$set:{emailVerified:true}});
+    await request('/me/email-updates', 200, a.token, {enabled: true});
     await request('/admin/overview', 401);
     await db.collection('users').updateOne({id:a.user.id}, {$set:{role:'admin'}});
     await request('/admin/overview', 403, a.token);

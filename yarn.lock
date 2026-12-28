@@ -1588,6 +1588,11 @@ node-releases@^2.0.70:
   resolved "https://registry.npmjs.org/node-releases/-/node-releases-2.0.71.tgz"
   integrity sha512-cStaBkGexA4a3nKGgUOEwSMTmRkRtj6KQGFAPpa/erYWTA72Hkc63mAP1pAC+TA96cdXdGbX5mKDojzdqRR1Kg==
 
+nodemailer@^11.4.1:
+  version "11.4.1"
+  resolved "https://registry.npmjs.org/nodemailer/-/nodemailer-11.4.1.tgz"
+  integrity sha512-Vfj6SpGMgdMBoWm9YD3Z90aNNc8Aln5fUYFeaBebKzcAsgTJ1oBqqW/QqtQOHVbBlyMkl+6W/1ms2B7tz7K+zg==
+
 normalize-path@^3.0.0, normalize-path@~3.0.0:
   version "3.0.0"
   resolved "https://registry.npmjs.org/normalize-path/-/normalize-path-3.0.0.tgz"

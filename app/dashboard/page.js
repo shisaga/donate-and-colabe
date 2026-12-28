@@ -216,6 +216,7 @@ function MyListingCard({ l, money, onPay }) {
 
 /* ── Main page ───────────────────────────────────────────── */
 export default function DashboardPage() {
+  const [savingEmail, setSavingEmail] = useState(false);
   const { user, ready, login, logout, setUser } = useAuth();
   const { money } = useMoney();
   const [listings, setListings]       = useState([]);
@@ -325,6 +326,27 @@ export default function DashboardPage() {
             </button>
           </div>
         ))}
+
+        <section className="brut p-4 bg-white flex flex-wrap gap-3 items-center justify-between">
+          <div>
+            <h2 className="font-comic text-xl">Rank and event emails</h2>
+            <p className="text-sm">Get position changes, overtakes and new rounds. At most one email per hour.</p>
+          </div>
+          {user.emailVerified ? (
+            <button type="button" disabled={savingEmail} aria-pressed={user.emailUpdates}
+              className={'brut-btn px-4 py-2 text-sm ' + (user.emailUpdates ? 'bg-[#A0F04D]' : 'bg-white')}
+              onClick={async () => {
+                setSavingEmail(true);
+                try {
+                  const { enabled } = await api('/me/email-updates', { method: 'POST', body: { enabled: !user.emailUpdates } });
+                  setUser(current => ({ ...current, emailUpdates: enabled }));
+                  toast.success(enabled ? 'Email updates enabled' : 'Email updates stopped');
+                } catch (error) { toast.error(error.message); }
+                finally { setSavingEmail(false); }
+              }}>{user.emailUpdates ? 'On · Turn off' : 'Off · Turn on'}</button>
+          ) : <a className="underline font-bold" href="/api/auth/google"
+            onClick={() => sessionStorage.setItem('dc_after_login', '/dashboard')}>Verify this address with Google</a>}
+        </section>
 
         {/* ── Listed profiles ── */}
         <div>

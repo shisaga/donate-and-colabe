@@ -1,11 +1,22 @@
 import { readEvents, updateEvent } from '@/lib/events.mjs';
-import { NextResponse } from 'next/server';
+import { deliverUpdates, unsubscribe } from '@/lib/mail.mjs';
+import { after, NextResponse } from 'next/server';
 import { MongoClient } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import { CURRENCIES, COUNTRY_CURRENCY, BASE_CURRENCY } from '@/lib/money';
 import { createOrder, verifyOrder, reconcile } from '@/lib/payments';
 import { getRazorpay, razorpayConfigured } from '@/lib/razorpay';
+
+export const maxDuration = 60;
+
+function notifyAfterResponse(db) {
+  if (!process.env.SMTP_PASSWORD || process.env.VERCEL_ENV !== 'production') return;
+  after(async () => {
+    try { await deliverUpdates(db, rankedCategory); }
+    catch (err) { console.error('Mail update failed', err.name, err.code); }
+  });
+}
 
 const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const retiredEmail = 'admin@donatecolab.com';
@@ -111,7 +122,7 @@ function verifyPassword(pw, stored) {
 }
 function publicUser(u) {
   if (!u) return null;
-  return { id: u.id, name: u.name, email: u.email, role: u.role, createdAt: u.createdAt, walletBalance: u.verifiedBalance || 0 };
+  return { emailUpdates: u.emailUpdates !== false, emailVerified: u.provider === 'google' || u.emailVerified === true, id: u.id, name: u.name, email: u.email, role: u.role, createdAt: u.createdAt, walletBalance: u.verifiedBalance || 0 };
 }
 async function createSession(db, userId, ownerProof = null) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -176,7 +187,7 @@ async function upsertGoogleUser(db, profile) {
     await db.collection('users').insertOne(user);
   } else {
     await db.collection('users').updateOne({ id: user.id }, {
-      $set: { provider: user.provider || 'google', picture: picture || user.picture || '' },
+      $set: { emailVerified: true, provider: user.provider || 'google', picture: picture || user.picture || '' },
     });
     user = await db.collection('users').findOne({ id: user.id });
   }
@@ -536,6 +547,29 @@ async function handler(request, context) {
       if (await rateLimited(db, 'login:' + ip, 20)) return json({ error: 'Try again in a minute.' }, 429);
     }
 
+    if (path === '/cron/updates' && method === 'GET') {
+      const key = process.env.CRON_SECRET;
+      if (!key || request.headers.get('authorization') !== 'Bearer ' + key) return json({ error: 'Unauthorized' }, 401);
+      if (!process.env.SMTP_PASSWORD || process.env.VERCEL_ENV !== 'production') return json({ error: 'Mail disabled' }, 503);
+      const result = await deliverUpdates(db, rankedCategory);
+      return json(result, result.failed ? 502 : 200);
+    }
+
+    if (path === '/unsubscribe' && method === 'POST') {
+      const ok = await unsubscribe(db, (await request.json())?.token);
+      return json({ ok }, ok ? 200 : 400);
+    }
+
+    if (path === '/me/email-updates' && method === 'POST') {
+      const user = await currentUser(db, request);
+      if (!user) return json({ error: 'Please sign in.' }, 401);
+      const { enabled } = await request.json();
+      if (typeof enabled !== 'boolean') return json({ error: 'Choose on or off.' }, 400);
+      if (enabled && !publicUser(user).emailVerified) return json({ error: 'Verify your email with Google first.' }, 403);
+      await db.collection('users').updateOne({ id: user.id }, { $set: { emailUpdates: enabled } });
+      return json({ enabled });
+    }
+
     if (path === '/events' && method === 'GET') return json(await readEvents(db));
 
     if (path === '/health' && method === 'GET') {
@@ -882,6 +916,7 @@ async function handler(request, context) {
         eventType: 'ENTERED', amount: 0, backerName: listing.name, recordedAt: new Date(),
       });
       const snap = await rankSnapshot(db, listing);
+      if (listing.status === 'APPROVED') notifyAfterResponse(db);
       const quote = await quoteChallenge(db, { category, listingId: listing.id, targetRank: 1 });
       return json({
         listing: {
@@ -904,14 +939,19 @@ async function handler(request, context) {
       if (await rateLimited(db, path + ':' + user.id, recovery ? 3 : 20)) {
         return json({ error: 'Try again in a minute.' }, 429);
       }
-      if (recovery) return json(await reconcile(db, user));
+      if (recovery) {
+        const result = await reconcile(db, user);
+        if (result.receipts.some(r => r.listingId && !r.duplicate)) notifyAfterResponse(db);
+        return json(result);
+      }
       const body = await request.json();
       if (!body || typeof body !== 'object') return json({ error: 'Invalid request.' }, 400);
       const topup = path.startsWith('/me/wallet/');
-      if (path === '/create-order' || path === '/me/wallet/topup') {
-        return json(await createOrder(db, user, body, topup, quoteChallenge));
-      }
-      return json(await verifyOrder(db, user, body, topup));
+      const result = path === '/create-order' || path === '/me/wallet/topup'
+        ? await createOrder(db, user, body, topup, quoteChallenge)
+        : await verifyOrder(db, user, body, topup);
+      if (!topup && result.success && !result.duplicate) notifyAfterResponse(db);
+      return json(result);
     }
 
     /* ---------- what does it cost to grab #1 / the next rank ---------- */
@@ -1018,7 +1058,9 @@ async function handler(request, context) {
       if (user.role !== 'admin') return json({ error: 'Admin access only' }, 403);
 
       if (path === '/admin/events' && method === 'POST') {
-        return json(await updateEvent(db, await request.json(), user.id));
+        const result = await updateEvent(db, await request.json(), user.id);
+        notifyAfterResponse(db);
+        return json(result);
       }
 
       if (path === '/admin/overview' && method === 'GET') {
