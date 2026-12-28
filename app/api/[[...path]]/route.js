@@ -8,7 +8,7 @@ import { boosterChoices, supporters } from '@/lib/boosters.mjs';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import { CURRENCIES, COUNTRY_CURRENCY, BASE_CURRENCY } from '@/lib/money';
-import { createOrder, verifyOrder, reconcile } from '@/lib/payments';
+import { createOrder, verifyOrder, reconcile, recoverGuests } from '@/lib/payments';
 import { getRazorpay, razorpayConfigured } from '@/lib/razorpay';
 
 export const maxDuration = 60;
@@ -528,6 +528,7 @@ async function handler(request, context) {
       const key = process.env.CRON_SECRET;
       if (!key || request.headers.get('authorization') !== 'Bearer ' + key) return json({ error: 'Unauthorized' }, 401);
       await processRefunds(db, {}, 100);
+      after(async () => { await recoverGuests(db); });
       if (!process.env.SMTP_PASSWORD || process.env.VERCEL_ENV !== 'production') return json({ error: 'Mail disabled' }, 503);
       const result = await deliverUpdates(db, rankedCategory);
       return json(result, result.failed ? 502 : 200);
@@ -940,6 +941,39 @@ async function handler(request, context) {
         quote,
         quota: await listingQuota(db),
       });
+    }
+
+    if (method === 'POST' && ['/guest/boost/order','/guest/boost/verify','/guest/boost/check'].includes(path)) {
+      if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json') ||
+          request.headers.get('sec-fetch-site') === 'cross-site') return json({error:'Invalid request.'},400);
+      const body = await request.json();
+      if (!body || typeof body !== 'object') return json({error:'Invalid request.'},400);
+      const create = path === '/guest/boost/order';
+      const check = path === '/guest/boost/check';
+      const ip = (request.headers.get('x-real-ip') || 'local').split(',')[0];
+      if (await rateLimited(db, path+':'+ip, create ? 12 : 30)) return json({error:'Try again in a minute.'},429);
+      // A guest cookie is only valid for these endpoints. It grants no login,
+      // wallet access, public identity or listing management permissions.
+      let key = request.cookies.get('ptt_guest')?.value;
+      if (!/^[a-f0-9]{64}$/.test(key || '')) {
+        if (check) return json({checked:0,receipts:[]});
+        if (!create) return json({error:'Return to the browser where you started checkout.'},401);
+        key = crypto.randomBytes(32).toString('hex');
+      }
+      const guest = {id:'guest:'+crypto.createHash('sha256').update(key).digest('hex'), name:'Anonymous', guest:true};
+      if (await rateLimited(db, path+':'+guest.id, check ? 4 : 12)) return json({error:'Try again in a minute.'},429);
+      if (check && (typeof body.listingId !== 'string' || !/^[\w-]{1,128}$/.test(body.listingId))) {
+        return json({error:'Choose a listing.'},400);
+      }
+      const result = create ? await createOrder(db, guest, body, false, quoteChallenge)
+        : check ? await reconcile(db, guest, body.listingId)
+        : await verifyOrder(db, guest, body, false);
+      if ((result.success && !result.duplicate) || result.receipts?.some(r=>!r.duplicate)) notifyAfterResponse(db);
+      const response = json(result);
+      if (create) response.cookies.set('ptt_guest', key, {
+        httpOnly:true, secure:url.protocol==='https:', sameSite:'lax', path:'/api/guest/boost', maxAge:30*86400,
+      });
+      return response;
     }
 
     if (method === 'POST' && ['/create-order', '/verify-payment', '/me/wallet/topup',

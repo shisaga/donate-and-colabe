@@ -90,6 +90,14 @@ async function visit(page, i) {
       break;
     case 7:
       await button('Boost').first().click();
+      await page.getByText('Guest boost',{exact:true}).waitFor();
+      await page.getByLabel('Boost amount').waitFor();
+      assert.equal(await page.getByPlaceholder('you@email.com').count(),0);
+      assert.equal(await page.getByLabel('Show my boost as').count(),0);
+      await button('PayPal · USD').click();
+      await page.getByRole('button',{name:/Continue · .* USD/}).waitFor();
+      await button('Razorpay · INR').click();
+      await button('Sign in to show your name').click();
       await page.getByPlaceholder('you@email.com').waitFor();
       await button('Close dialog').click();
       break;

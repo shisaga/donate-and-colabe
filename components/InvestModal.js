@@ -53,7 +53,7 @@ function openRazorpayModal({ key, order_id, amount, currency, description, name,
   });
 }
 
-export default function InvestModal({ open, onClose, listing, onDone, user, mode = 'SELF_PAY', targetRank = 1 }) {
+export default function InvestModal({ open, onClose, listing, onDone, onSignIn, user, mode = 'SELF_PAY', targetRank = 1 }) {
   const { currency: displayCurrency, money } = useMoney();
   const [international, setInternational] = useState(false);
   const currency = international ? 'USD' : displayCurrency;
@@ -73,8 +73,9 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
     setPublicBooster('');
     setInternational(false);
     setIdentities([]);
-    api('/me/boost-identities').then(d => { if (active) setIdentities(d.choices); }).catch(() => {});
     setBalance(0);
+    if (!user) return;
+    api('/me/boost-identities').then(d => { if (active) setIdentities(d.choices); }).catch(() => {});
     setRequestId(crypto.randomUUID());
     api('/me/wallet').then(w => { if (active) setBalance(w.balance); }).catch(() => {});
     return () => { active = false; };
@@ -102,6 +103,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
   if (!listing) return null;
 
   const fan = mode === 'FAN' || mode === 'DONATION' || mode === 'FAN_BOOST';
+  const guest = fan && !user;
   const amt = Number(amount);
   const charge = Number.isSafeInteger(amt) && amt > 0 ? toBase(amt, currency) : 0;
   const valid = quote && charge >= quote.minBid && Number.isSafeInteger(charge * 100);
@@ -124,6 +126,19 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
     onClose();
   };
 
+  const checkGuest = async () => {
+    setLoading(true);
+    try {
+      const result = await api('/guest/boost/check',{method:'POST',body:{listingId:listing.id}});
+      if (result.receipts.length) {
+        toast.success('Boost confirmed. Rankings updated.');
+        onDone({...listing, raised:result.receipts.at(-1).totalRaised, kind:'FAN'});
+        onClose();
+      } else toast.message('No new payment confirmed. If debited, check again here before paying again.');
+    } catch (e) { toast.error(e.message); }
+    finally { setLoading(false); }
+  };
+
   const submit = async (wallet = false) => {
     if (!valid) return;
     setLoading(true);
@@ -135,7 +150,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
       kind: fan ? 'FAN' : 'SELF_PAY',
       targetRank: rank,
       plan: 'weekly',
-      publicBooster,
+      publicBooster: guest ? '' : publicBooster,
     };
 
     try {
@@ -146,7 +161,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
         finish(result);
         return;
       }
-      const order = await api('/create-order', { method: 'POST', body: payload });
+      const order = await api(guest ? '/guest/boost/order' : '/create-order', { method: 'POST', body: payload });
       if (order.currency !== payload.checkoutCurrency || order.amount !== (international ? amt : charge) * 100) {
         throw new Error('The checkout amount changed. Please review your boost again.');
       }
@@ -164,7 +179,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
         name: user?.name,
         email: user?.email,
       });
-      const verified = await api('/verify-payment', {
+      const verified = await api(guest ? '/guest/boost/verify' : '/verify-payment', {
         method: 'POST',
         body: {
           razorpay_payment_id: checkout.razorpay_payment_id,
@@ -175,7 +190,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
       finish(verified);
     } catch (e) {
       if (e.cancelled) {
-        toast.message('Payment cancelled. Nothing was charged.');
+        toast.message('Checkout closed. If debited, check your payment before trying again.');
       } else {
         toast.error(e.message);
       }
@@ -188,8 +203,12 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
   };
 
   return (
-    <Modal open={open} onClose={onClose} wide title={fan ? 'Fan boost' : 'Review your boost'}>
+    <Modal open={open} onClose={loading ? undefined : onClose} wide title={guest ? 'Guest boost' : fan ? 'Fan boost' : 'Review your boost'}>
       <div className="space-y-4">
+        {guest && <div className="text-sm font-semibold">
+          No login needed. Your boost will appear as Anonymous.
+          {' '}<button className="underline" disabled={loading} onClick={onSignIn}>Sign in to show your name</button>
+        </div>}
         <div className="brut p-4 bg-black text-white">
           <div className="flex items-center gap-2 font-bold text-[#FFE156]">
             <Swords size={18}/> Choose a target in {listing.category}
@@ -248,7 +267,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
             className="brut w-full p-3 mt-3 outline-none font-comic text-2xl" />
         </div>
 
-        <div className="space-y-2">
+        {!guest && <div className="space-y-2">
           <label className="block text-sm font-bold" htmlFor="boost-credit">Show my boost as</label>
           <select id="boost-credit" className="brut p-3 w-full bg-white font-bold" disabled={loading}
             value={publicBooster} onChange={e=>setPublicBooster(e.target.value)}>
@@ -258,18 +277,19 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
           <p className="text-xs font-semibold">{publicBooster
             ? 'This name and your public boost total will appear on this listing. Your latest choice labels all your public boosts here.'
             : 'The amount is public. Your name stays hidden.'}</p>
-        </div>
+        </div>}
         <div className="brut p-4 bg-[#4DD4E6] space-y-1 text-sm font-bold">
           <div className="flex justify-between"><span>New ranking total</span><span>{money((quote?.myAmount || 0) + charge)}</span></div>
           <div className="flex justify-between text-xl pt-2 border-t-2 border-black"><span>Razorpay charge</span><span>{international ? local(amt)+' USD' : formatMoney(charge, 'INR')}</span></div>
         </div>
         <p className="text-xs font-semibold">
-          Each payment boosts your category rank and counts toward events active when credited. Rankings may change. If checkout is interrupted, check pending payments in My stats before paying again.
+          Boosts count toward category rank and active events. Rankings can change.
+          {guest ? ' If checkout is interrupted, reopen Boost here and check your payment before trying again.' : ' Check pending payments in My stats before paying again.'}
           {' '}Owners have 24 hours from listing or first joining a live event to remove their entry. Removal refunds every boost to its original payment method. Bank processing can take several working days.
         </p>
         <div className="flex justify-end flex-wrap gap-3">
-          <button onClick={onClose} className="brut-btn px-4 py-2 is-light">Cancel</button>
-          {!international && balance > 0 && <button disabled={loading || !valid || balance < charge || !requestId}
+          <button onClick={onClose} disabled={loading} className="brut-btn px-4 py-2 is-light">Cancel</button>
+          {!guest && !international && balance > 0 && <button disabled={loading || !valid || balance < charge || !requestId}
             className="brut-btn py-2 px-3 bg-[#A0F04D] disabled:opacity-50" onClick={() => submit(true)}>
             Pay {formatMoney(charge, 'INR')} from wallet ({formatMoney(balance, 'INR')} available)
           </button>}
@@ -278,6 +298,9 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
             {loading ? 'Processing...' : international ? 'Continue · '+local(amt)+' USD' : 'Pay ' + formatMoney(charge, 'INR')}
           </button>
         </div>
+        {guest && <button className="underline text-sm font-semibold" disabled={loading} onClick={checkGuest}>
+          Check pending guest payment
+        </button>}
       </div>
     </Modal>
   );

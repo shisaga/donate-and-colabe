@@ -369,8 +369,7 @@ function App() {
   const openBoost = (listing, authedUser) => {
     if (!listing) return openList(null, authedUser);
     const u = authedUser || user;
-    if (!u) return askLogin('Log in to pay and push this profile to #1.', { type: 'boost', listing });
-    const mine = u.id && listing.ownerId === u.id;
+    const mine = u?.id && listing.ownerId === u.id;
     setInvestTarget({ listing, targetRank: 1, mode: mine ? 'SELF_PAY' : 'FAN' });
   };
 
@@ -442,6 +441,11 @@ function App() {
         targetRank={investTarget?.targetRank || 1}
         mode={investTarget?.mode || 'SELF_PAY'}
         user={user}
+        onSignIn={() => {
+          const listing = investTarget.listing;
+          setInvestTarget(null);
+          askLogin('Sign in to show your name or use your wallet.', { type: 'boost', listing });
+        }}
         onDone={afterMoney}
       />
       <RankCardModal onClose={() => {

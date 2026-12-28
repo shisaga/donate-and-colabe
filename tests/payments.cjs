@@ -224,6 +224,43 @@ async function run() {
     }
     assert.equal(await db.collection('payments').countDocuments({listingId:entry.id,status:'REFUNDED',checkoutMinor:200}),1);
     console.log('USD checkout, mismatched currency rejection, INR ranking, idempotent credit and original USD refund passed.');
+    const guestListing=(await request('/listings',200,a.token,{...listing,name:'Guest test'})).listing;
+    const guestBody={listingId:guestListing.id,amount:71,kind:'FAN'};
+    const guestEndpoint='/guest/boost/order';
+    const verifyGuest='/guest/boost/verify';
+    const checkGuest='/guest/boost/check';
+    const startGuest=async body=>{
+      const res=await fetch('http://127.0.0.1:3198/api'+guestEndpoint,{
+        method:'POST',body:JSON.stringify(body),headers:{'content-type':'application/json'}});
+      assert.equal(res.status,200);
+      const cookie=res.headers.get('set-cookie');
+      assert.match(cookie,/HttpOnly/i);
+      assert.match(cookie,/Path=\/api\/guest\/boost/i);
+      return [await res.json(),cookie.split(';')[0]];
+    };
+    await request(guestEndpoint,400,null,{...guestBody,method:'wallet'});
+    await request(guestEndpoint,400,null,{...guestBody,publicBooster:'@Owner'});
+    await request(guestEndpoint,400,null,{...guestBody,kind:'SELF_PAY'});
+    await request(guestEndpoint,400,null,{...guestBody,kind:'TOPUP'});
+    const usersBefore=await db.collection('users').countDocuments();
+    const [guestOrder,browserCookie]=await startGuest(guestBody);
+    const [otherOrder,otherCookie]=await startGuest({...guestBody,amount:2,currency:'USD',checkoutCurrency:'USD'});
+    const proof=checkout(guestOrder);
+    await request('/me/wallet',401,null,null,browserCookie);
+    await request(verifyGuest,401,null,proof);
+    await request(verifyGuest,404,null,proof,otherCookie);
+    await request(verifyGuest,400,null,{...proof,razorpay_signature:'0'.repeat(64)},browserCookie);
+    const results=await Promise.all([1,2].map(()=>request(verifyGuest,200,null,proof,browserCookie)));
+    assert.equal(results.filter(r=>r.duplicate).length,1);
+    assert.equal(results[0].totalRaised,71);
+    assert.equal((await request(checkGuest,200,null,guestBody,browserCookie)).checked,0);
+    assert.equal(otherOrder.currency,'USD');
+    const checked=await request(checkGuest,200,null,guestBody,otherCookie);
+    assert.equal(checked.receipts[0].totalRaised,237);
+    assert.equal(await db.collection('users').countDocuments(),usersBefore);
+    const guestPage=(await request('/listings/'+guestListing.slug+'/details',200)).listing;
+    assert.deepEqual(guestPage.boosters,[{name:'',owner:false,amount:166},{name:'',owner:false,amount:71}]);
+    console.log('Guest INR and USD, cookie isolation, anonymity, no new account, wallet denial, duplicate callbacks and recovery passed.');
   } finally {
     server.kill();
     await db.dropDatabase();
