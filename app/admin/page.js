@@ -170,6 +170,13 @@ export default function AdminPage() {
               }}>Check Razorpay</button>
               <span role="status">{gateway}</span>
             </div>
+            {!!overview.refunds?.length && <section className="brut p-4 bg-white">
+              <h2 className="font-comic text-2xl">Withdrawal refunds</h2>
+              {overview.refunds.map(r=><p key={r.id} className="py-2 break-words">
+                {r.listingName} · {fmt(r.amount)} · {r.status === 'REFUND_REVIEW' ? 'Manual review required' : 'Pending'}
+                {r.refundErrors ? ' · Check Razorpay' : ''} · {r.providerRef || r.id}
+              </p>)}
+            </section>}
             <div className="grid md:grid-cols-2 gap-4">
               <div className="brut p-4 bg-white">
                 <div className="font-comic text-2xl mb-2">Top trending profiles</div>
@@ -209,11 +216,11 @@ export default function AdminPage() {
                     <div className="text-xs font-bold uppercase opacity-70">{l.category} • {l.status} • {fmt(l.raised)} • {l.backers} payments</div>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                {l.status !== 'WITHDRAWN' && <div className="flex flex-wrap gap-2">
                   <button onClick={() => updateListing(l.id, { status: 'APPROVED' })} className="brut-btn px-3 py-2 bg-[#A0F04D] text-xs">Approve</button>
                   <button onClick={() => updateListing(l.id, { status: 'REJECTED' })} className="brut-btn px-3 py-2 bg-[#FF5C4D] text-white text-xs">Reject</button>
                   <button onClick={() => updateListing(l.id, { verified: !l.verified })} className="brut-btn px-3 py-2 bg-white text-xs">{l.verified ? 'Unverify' : 'Verify'}</button>
-                </div>
+                </div>}
               </div>
             ))}
           </div>

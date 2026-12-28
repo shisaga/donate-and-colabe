@@ -60,12 +60,19 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
   const [quote, setQuote] = useState(null);
   const [balance, setBalance] = useState(0);
   const [requestId, setRequestId] = useState('');
+  const [identities, setIdentities] = useState([]);
+  const [publicBooster, setPublicBooster] = useState('');
   useEffect(() => {
     if (!open) return;
+    let active = true;
+    setPublicBooster('');
+    setIdentities([]);
+    api('/me/boost-identities').then(d => { if (active) setIdentities(d.choices); }).catch(() => {});
     setBalance(0);
     setRequestId(crypto.randomUUID());
-    api('/me/wallet').then(w => setBalance(w.balance)).catch(() => {});
-  }, [open]);
+    api('/me/wallet').then(w => { if (active) setBalance(w.balance); }).catch(() => {});
+    return () => { active = false; };
+  }, [open, listing?.id, user?.id]);
   const [rank, setRank] = useState(targetRank);
   const [quoteError, setQuoteError] = useState(false);
   const minimum = value => Math.max(1, Math.ceil((value - 0.5) / conf.rateToInr));
@@ -121,7 +128,7 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
       kind: fan ? 'FAN' : 'SELF_PAY',
       targetRank: rank,
       plan: 'weekly',
-      backerName: user?.name,
+      publicBooster,
     };
 
     try {
@@ -218,12 +225,24 @@ export default function InvestModal({ open, onClose, listing, onDone, user, mode
             className="brut w-full p-3 mt-3 outline-none font-comic text-2xl" />
         </div>
 
+        <div className="space-y-2">
+          <label className="block text-sm font-bold" htmlFor="boost-credit">Show my boost as</label>
+          <select id="boost-credit" className="brut p-3 w-full bg-white font-bold" disabled={loading}
+            value={publicBooster} onChange={e=>setPublicBooster(e.target.value)}>
+            <option value="">Anonymous</option>
+            {identities.map(label=><option key={label} value={label}>{label}</option>)}
+          </select>
+          <p className="text-xs font-semibold">{publicBooster
+            ? 'This name and your public boost total will appear on this listing. Your latest choice labels all your public boosts here.'
+            : 'The amount is public. Your name stays hidden.'}</p>
+        </div>
         <div className="brut p-4 bg-[#4DD4E6] space-y-1 text-sm font-bold">
           <div className="flex justify-between"><span>New ranking total</span><span>{money((quote?.myAmount || 0) + charge)}</span></div>
           <div className="flex justify-between text-xl pt-2 border-t-2 border-black"><span>Razorpay charge</span><span>{formatMoney(charge, 'INR')}</span></div>
         </div>
         <p className="text-xs font-semibold">
           One INR payment boosts your lifetime category rank and counts toward events active when credited. Rankings may change. If checkout is interrupted, check pending payments in My stats before paying again.
+          {' '}Owners have 24 hours from listing or first joining a live event to remove their entry. Removal refunds every boost to its original payment method. Bank processing can take several working days.
         </p>
         <div className="flex justify-end flex-wrap gap-3">
           <button onClick={onClose} className="brut-btn px-4 py-2 is-light">Cancel</button>

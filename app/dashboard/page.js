@@ -76,7 +76,45 @@ function BalanceStrip({ balance, onAdd }) {
 }
 
 /* ── Rich listing card (leaderboard-style) ───────────────── */
-function MyListingCard({ l, money, onPay }) {
+function WithdrawListing({ listing, reload }) {
+  const [now,setNow] = useState(Date.now);
+  const [confirming,setConfirming] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const end = new Date(listing.withdrawUntil).getTime();
+  const left = end - now;
+  const eligible = left > 0;
+  useEffect(() => {
+    if (!eligible) return;
+    const timer = setInterval(()=>setNow(Date.now()),1000);
+    return () => clearInterval(timer);
+  }, [eligible]);
+  if (!eligible) return null;
+  const clock = [left/3600000,(left/60000)%60,(left/1000)%60].map(v=>String(Math.floor(v)).padStart(2,'0')).join(':');
+  async function remove() {
+    setBusy(true);
+    try {
+      await api('/listings/'+listing.id+'/withdraw', { method:'POST', body:{confirm:listing.id} });
+      toast.success('Listing removed. Wallet boosts are returned and Razorpay refunds are queued.');
+      await reload();
+    } catch(e) { toast.error(e.message); }
+    finally { setBusy(false); }
+  }
+  return <div className="mt-4 p-3 border-2 border-black rounded-xl bg-white text-sm font-semibold">
+    <div className="flex flex-wrap gap-3 items-center justify-between">
+      <span>{listing.joinedEvent ? 'Event entry' : 'Listing'} · Time left to remove <b className="tabular-nums">{clock}</b></span>
+      {!confirming && <button className="underline" onClick={()=>setConfirming(true)}>Remove &amp; refund</button>}
+    </div>
+    {confirming && <div className="mt-3 space-y-3">
+      <p>Remove {listing.name} from the leaderboard and all events? This is permanent. Everyone gets a full refund, including you. Wallet boosts return to the wallet. Razorpay refunds go to the original payment method and can take several working days.</p>
+      <div className="flex flex-wrap gap-3">
+        <button className="brut-btn bg-white p-2" disabled={busy} onClick={()=>setConfirming(false)}>Keep listing</button>
+        <button className="brut-btn bg-[#FF90B9] p-2" disabled={busy} onClick={remove}>{busy?'Removing…':'Confirm removal & refunds'}</button>
+      </div>
+    </div>}
+  </div>;
+}
+
+function MyListingCard({ l, money, onPay, reload }) {
   const isTop3 = l.rank <= 3;
   const color  = COLORS[(Math.max(0, (l.rank || 1) - 1)) % COLORS.length];
   const href = profileLink(l);
@@ -213,6 +251,7 @@ function MyListingCard({ l, money, onPay }) {
         )}
         <span className="opacity-60">ID: {l.id}</span>
       </div>
+      {l.withdrawUntil && <WithdrawListing listing={l} reload={reload}/>}
     </div>
   );
 }
@@ -366,6 +405,7 @@ export default function DashboardPage() {
                   l={l}
                   money={money}
                   onPay={setInvestTarget}
+                  reload={load}
                 />
               ))}
             </div>
@@ -381,7 +421,7 @@ export default function DashboardPage() {
             try {
               const result = await api('/me/payments/reconcile', { method: 'POST' });
               await load();
-              toast.success(result.receipts.length ? 'Updated your payments.' : 'No new captured payments found.');
+              toast.success(result.refundsChecked ? 'Checked your refund status.' : result.receipts.length ? 'Updated your payments.' : 'No new captured payments found.');
             } catch (err) { toast.error(err.message); }
             finally { setChecking(false); }
           }}>{checking ? 'Checking…' : 'Check pending Razorpay payments'}</button>
@@ -394,6 +434,9 @@ export default function DashboardPage() {
               {investments.map(i => (
                 <div key={i.id} className="flex flex-wrap justify-between border-b-2 border-dashed border-black py-2 text-sm font-bold gap-2">
                   <span>{i.listingName}</span>
+                  {i.status === 'REFUNDED' && <span>{i.provider === 'WALLET' ? 'Returned to wallet' : 'Refund processed · bank credit may take time'}</span>}
+                  {i.status === 'REFUND_PENDING' && <span>Refund pending</span>}
+                  {i.status === 'REFUND_REVIEW' && <span>Refund needs review · support@paytotrend.com</span>}
                   <span>{money(i.amount)} • {new Date(i.createdAt).toLocaleDateString()}</span>
                 </div>
               ))}

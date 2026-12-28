@@ -1,8 +1,10 @@
+import { withdraw, processRefunds, withdrawalWindow } from '@/lib/withdrawals';
 import { readEvents, updateEvent } from '@/lib/events.mjs';
 import { deliverUpdates, unsubscribe } from '@/lib/mail.mjs';
 import { after, NextResponse } from 'next/server';
 import { getDb, resetMongo, isTopologyClosed } from '@/lib/db';
 import { prepareShowcase, publicPage } from '@/lib/showcase.mjs';
+import { boosterChoices, supporters } from '@/lib/boosters.mjs';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import { CURRENCIES, COUNTRY_CURRENCY, BASE_CURRENCY } from '@/lib/money';
@@ -35,7 +37,7 @@ const PLATFORM_SHARE = 1;
 
 async function listingQuota(db) {
   const used = await db.collection('listings').countDocuments({
-    status: { $ne: 'REJECTED' },
+    status: { $nin: ['REJECTED', 'WITHDRAWN'] },
     ownerId: { $ne: null },
   });
   const remaining = Math.max(0, FREE_LISTING_LIMIT - used);
@@ -312,7 +314,7 @@ function sortByScore(listings) {
 
 async function rankSnapshot(db, listing) {
   const sameCat = await db.collection('listings')
-    .find({ category: listing.category, status: { $ne: 'REJECTED' } }, { projection: publicFields }).toArray();
+    .find({ category: listing.category, status: { $nin: ['REJECTED', 'WITHDRAWN'] } }, { projection: publicFields }).toArray();
   const ranked = sortByScore(await enrichListings(db, sameCat));
   const idx = ranked.findIndex(l => l.id === listing.id);
   const me = ranked[idx] || { score: 0 };
@@ -336,7 +338,7 @@ async function attachRanks(db, listings) {
   const extra = {};
   await Promise.all(cats.map(async (cat) => {
     const sameCat = await db.collection('listings')
-      .find({ category: cat, status: { $ne: 'REJECTED' } }, { projection: publicFields }).toArray();
+      .find({ category: cat, status: { $nin: ['REJECTED', 'WITHDRAWN'] } }, { projection: publicFields }).toArray();
     const ranked = sortByScore(await enrichListings(db, sameCat));
     ranked.forEach((item, i) => {
       extra[item.id] = {
@@ -389,6 +391,8 @@ async function initialize(db) {
       ensureIndex('presence', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
       ensureIndex('limits', { expiresAt: 1 }, { expireAfterSeconds: 0 }),
       ensureIndex('payments', { status: 1, creditedAt: 1 }),
+      ensureIndex('payments', { status: 1, refundDue: 1 }),
+      ensureIndex('payments', { listingId: 1, status: 1, creditedAt: 1 }),
       ensureIndex('payments', { userId: 1, status: 1 }),
     ]);
   })().catch(err => { initialization = null; throw err; });
@@ -415,10 +419,11 @@ function json(data, status = 200) {
 
 async function totals(db) {
   const agg = await db.collection('contributions').aggregate([
+    { $match: { status: { $nin: ['REFUNDED','REFUND_PENDING','REFUND_REVIEW'] } } },
     { $group: { _id: null, total: { $sum: '$amount' }, backers: { $sum: 1 } } },
   ]).toArray();
   const viewAgg = await db.collection('listings').aggregate([
-    { $match: { status: { $ne: 'REJECTED' } } },
+    { $match: { status: { $nin: ['REJECTED', 'WITHDRAWN'] } } },
     { $group: { _id: null, views: { $sum: { $ifNull: ['$views', 0] } }, clicks: { $sum: { $ifNull: ['$clicks', 0] } }, count: { $sum: 1 } } },
   ]).toArray();
   const boostAgg = await db.collection('promotions').aggregate([
@@ -430,7 +435,7 @@ async function totals(db) {
   const totalRaised = agg[0]?.total || 0;
   const now = new Date();
   const liveBattles = await db.collection('listings').countDocuments({
-    status: { $ne: 'REJECTED' },
+    status: { $nin: ['REJECTED', 'WITHDRAWN'] },
   });
   return {
     totalRaised,
@@ -522,6 +527,7 @@ async function handler(request, context) {
     if (path === '/cron/updates' && method === 'GET') {
       const key = process.env.CRON_SECRET;
       if (!key || request.headers.get('authorization') !== 'Bearer ' + key) return json({ error: 'Unauthorized' }, 401);
+      await processRefunds(db, {}, 100);
       if (!process.env.SMTP_PASSWORD || process.env.VERCEL_ENV !== 'production') return json({ error: 'Mail disabled' }, 503);
       const result = await deliverUpdates(db, rankedCategory);
       return json(result, result.failed ? 502 : 200);
@@ -645,7 +651,7 @@ async function handler(request, context) {
     /* ---------- public data ---------- */
     if (path === '/categories' && method === 'GET') {
       const counts = await db.collection('listings').aggregate([
-        { $match: { status: { $ne: 'REJECTED' } } },
+        { $match: { status: { $nin: ['REJECTED', 'WITHDRAWN'] } } },
         { $group: { _id: '$category', count: { $sum: 1 } } },
       ]).toArray();
       const map = Object.fromEntries(counts.map(c => [c._id, c.count]));
@@ -674,7 +680,7 @@ async function handler(request, context) {
 
     if (path === '/stats' && method === 'GET') {
       const t = await totals(db);
-      const totalListings = await db.collection('listings').countDocuments({ status: { $ne: 'REJECTED' } });
+      const totalListings = await db.collection('listings').countDocuments({ status: { $nin: ['REJECTED', 'WITHDRAWN'] } });
       return json({
         ...t,
         totalListings,
@@ -707,8 +713,15 @@ async function handler(request, context) {
       const category = url.searchParams.get('category') || 'all';
       const limit = parseInt(url.searchParams.get('limit') || '50');
       const ranked = await rankedCategory(db, category);
+      const rankings = ranked.slice(0, limit);
+      const leaders = await supporters(db, rankings.filter(l => l.raised > 0).map(l => l.id), true);
+      const byListing = new Map(leaders.map(l => [l._id, l.top]));
+      for (const item of rankings) {
+        const top = byListing.get(item.id);
+        if (top) item.topBooster = { name: top.name, owner: top.owner };
+      }
       return json({
-        rankings: ranked.slice(0, limit),
+        rankings,
         minIncrement: MIN_INCREMENT,
         battle: null,
       });
@@ -756,21 +769,21 @@ async function handler(request, context) {
 
     if (path === '/activity' && method === 'GET') {
       const events = await db.collection('rank_events')
-        .find({}, { projection: { _id: 0, backerName: 0 } }).sort({ recordedAt: -1 }).limit(20).toArray();
+        .find({ withdrawn: { $ne: true } }, { projection: { _id: 0, backerName: 0 } }).sort({ recordedAt: -1 }).limit(20).toArray();
       return json({ activity: events });
     }
 
     if (path.startsWith('/listings/') && pathArr.length === 3 && pathArr[2] === 'backers' && method === 'GET') {
       const listingId = pathArr[1];
       const backers = await db.collection('contributions')
-        .find({ listingId }, { projection: { _id: 0, amount: 1, createdAt: 1, kind: 1 } }).sort({ createdAt: -1 }).limit(20).toArray();
+        .find({ listingId, status: { $nin: ['REFUNDED','REFUND_PENDING','REFUND_REVIEW'] } }, { projection: { _id: 0, amount: 1, createdAt: 1, kind: 1 } }).sort({ createdAt: -1 }).limit(20).toArray();
       return json({ backers });
     }
 
     if (path.startsWith('/listings/') && pathArr.length === 3 && (pathArr[2] === 'click' || pathArr[2] === 'view') && method === 'POST') {
       const listingId = pathArr[1];
       const field = pathArr[2] === 'click' ? 'clicks' : 'views';
-      const listing = await db.collection('listings').findOne({ id: listingId });
+      const listing = await db.collection('listings').findOne({ id: listingId, status: 'APPROVED' });
       if (!listing) return json({ error: 'listing not found' }, 404);
       await db.collection('listings').updateOne({ id: listingId }, { $inc: { [field]: 1 } });
       if (pathArr[2] === 'click') {
@@ -874,7 +887,7 @@ async function handler(request, context) {
           [type, tagline, description, logo, website, contactEmail, image, network, handle, displayName].some(v => v != null && typeof v !== 'string') ||
           (image && !/^(https?:\/\/|data:image\/(jpeg|png|webp);base64,)/i.test(image)) || (image || '').length > 300000 ||
           (website && /^(?!https?:)[a-z]+:/i.test(website))) return json({ error: 'Invalid profile details.' }, 400);
-      const existing = await db.collection('listings').findOne({ ownerId: user.id, category, status: { $ne: 'REJECTED' } }, { projection: publicFields });
+      const existing = await db.collection('listings').findOne({ ownerId: user.id, category, status: { $nin: ['REJECTED', 'WITHDRAWN'] } }, { projection: publicFields });
       if (existing) {
         const ranked = await rankedCategory(db, category);
         const mine = ranked.find(l => l.id === existing.id) || { ...existing, rank: null };
@@ -939,6 +952,7 @@ async function handler(request, context) {
       }
       if (recovery) {
         const result = await reconcile(db, user);
+        result.refundsChecked = await processRefunds(db, { userId: user.id }, 5);
         if (result.receipts.some(r => r.listingId && !r.duplicate)) notifyAfterResponse(db);
         return json(result);
       }
@@ -957,7 +971,7 @@ async function handler(request, context) {
       const listingId = url.searchParams.get('listingId');
       const targetRank = parseInt(url.searchParams.get('targetRank') || '1');
       if (!listingId) return json({ error: 'listingId required' }, 400);
-      const listing = await db.collection('listings').findOne({ id: listingId });
+      const listing = await db.collection('listings').findOne({ id: listingId, status: 'APPROVED' });
       if (!listing) return json({ error: 'listing not found' }, 404);
       const quote = await quoteChallenge(db, { category: listing.category, listingId, targetRank });
       const snap = await rankSnapshot(db, listing);
@@ -996,22 +1010,39 @@ async function handler(request, context) {
       });
     }
 
+    if (method === 'POST' && pathArr.length === 3 && pathArr[0] === 'listings' && pathArr[2] === 'withdraw') {
+      const user = await currentUser(db, request);
+      if (!user) return json({ error: 'Sign in to remove your listing.' }, 401);
+      const listingId = pathArr[1];
+      if ((await request.json())?.confirm !== listingId) return json({error: 'Confirm removal and refunds.'}, 400);
+      if (await rateLimited(db, 'withdraw:' + user.id, 10)) return json({error: 'Try again in a minute.'}, 429);
+      const result = await withdraw(db, user.id, listingId);
+      after(async () => { await processRefunds(db, {listingId}, 100); });
+      return json(result);
+    }
+
     /* ---------- user dashboard ---------- */
+    if (path === '/me/boost-identities' && method === 'GET') {
+      const user = await currentUser(db, request);
+      if (!user) return json({ error: 'Unauthorized' }, 401);
+      return json({ choices: await boosterChoices(db, user) });
+    }
     if (path === '/me/listings' && method === 'GET') {
       const user = await currentUser(db, request);
       if (!user) return json({ error: 'Unauthorized' }, 401);
-      const listings = await db.collection('listings').find({ ownerId: user.id }, { projection: { _id: 0, showcase: 0 } }).toArray();
+      const listings = await db.collection('listings').find({ ownerId: user.id, status: { $ne: 'WITHDRAWN' } }, { projection: { _id: 0, showcase: 0 } }).toArray();
       const enriched = await attachRanks(db, await enrichListings(db, listings));
-      const withStats = enriched.map(l => {
+      const withStats = await Promise.all(enriched.map(async l => {
         const views = l.views || 0;
         const clicks = l.clicks || 0;
         const holdMs = (l.numberOneMs || 0) + (l.numberOneSince ? Math.max(0, Date.now() - new Date(l.numberOneSince).getTime()) : 0);
         return {
           ...l,
+          ...await withdrawalWindow(db, l),
           clickRate: views > 0 ? Math.round((clicks / views) * 1000) / 10 : 0,
           timeAtNumberOneMs: holdMs,
         };
-      });
+      }));
       return json({ listings: withStats });
     }
 
@@ -1038,7 +1069,7 @@ async function handler(request, context) {
       if (!user) return json({ error: 'Unauthorized' }, 401);
       const items = await db.collection('contributions')
         .find({ userId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).toArray();
-      const invested = items.reduce((s, i) => s + i.amount, 0);
+      const invested = items.filter(i => !i.status?.startsWith('REFUND')).reduce((s, i) => s + i.amount, 0);
       return json({ investments: items, invested });
     }
 
@@ -1083,13 +1114,17 @@ async function handler(request, context) {
         const charityGiven = charityAgg[0]?.total || 0;
         const recent = await db.collection('contributions')
           .find({}, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(15).toArray();
-        const topRaw = await db.collection('listings').find({}, { projection: { _id: 0, showcase: 0 } })
+        const refunds = await db.collection('payments').find({
+          $or: [{status: {$in: ['REFUND_PENDING','REFUND_REVIEW']}}, {status:'REFUND_CHECK', refundErrors:{$gt:0}}],
+        }, {projection:{_id:0,id:1,providerRef:1,listingName:1,amount:1,status:1,refundErrors:1}})
+          .sort({refundErrors:-1, withdrawnAt:1}).limit(100).toArray();
+        const topRaw = await db.collection('listings').find({status:'APPROVED'}, { projection: { _id: 0, showcase: 0 } })
           .sort({ totalRaised: -1 }).limit(8).toArray();
         const top = await enrichListings(db, topRaw);
         return json({
           ...t, totalListings, pending, rejected, users, connects, activePromos,
           charityGiven, charityRemaining: Math.max(0, t.charityPool - charityGiven),
-          creatorSharePct: CREATOR_SHARE * 100, recent, top,
+          creatorSharePct: CREATOR_SHARE * 100, recent, top, refunds,
         });
       }
 
@@ -1110,13 +1145,14 @@ async function handler(request, context) {
         if (typeof body.verified === 'boolean') set.verified = body.verified;
         if (typeof body.featured === 'boolean') set.featured = body.featured;
         if (!Object.keys(set).length) return json({ error: 'nothing to update' }, 400);
-        await db.collection('listings').updateOne({ id }, { $set: set });
+        const edit = await db.collection('listings').updateOne({ id, status: { $ne: 'WITHDRAWN' } }, { $set: set });
+        if (!edit.matchedCount) return json({error:'Listing unavailable.'},409);
         const listing = await db.collection('listings').findOne({ id }, { projection: { _id: 0, showcase: 0 } });
         return json({ listing });
       }
 
       if (path.startsWith('/admin/listings/') && method === 'DELETE') {
-        await db.collection('listings').updateOne({ id: pathArr[2] }, { $set: { status: 'REJECTED' } });
+        await db.collection('listings').updateOne({ id: pathArr[2], status: { $ne: 'WITHDRAWN' } }, { $set: { status: 'REJECTED' } });
         return json({ ok: true });
       }
 

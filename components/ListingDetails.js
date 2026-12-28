@@ -6,6 +6,34 @@ import { toast } from 'sonner';
 import { api, useAuth } from '@/lib/client';
 import { profileLink } from '@/lib/profile-link';
 import ListingFields from './ListingFields';
+import { Crown, Zap } from 'lucide-react';
+import { formatMoney } from '@/lib/money';
+
+function Boosters({ rows = [] }) {
+  const [expanded, setExpanded] = useState(false);
+  return <section className="booster-board" aria-label="Who boosted">
+    <h2><Zap size={21} fill="#ff60aa"/>Who boosted</h2>
+    {!rows.length ? <p>No paid boosts yet.</p> : <>
+      <ol>
+        {rows.slice(0, expanded ? rows.length : 3).map(({name, owner, amount}, i) =>
+          <li key={i}>
+            {i === 0 ? <Crown size={23} fill="#ffdf38"/> : <span>#{i + 1}</span>}
+            <div>
+              {i === 0 && <small>Top booster</small>}
+              {name?.startsWith('@')
+                ? <a href={'https://www.instagram.com/'+encodeURIComponent(name.slice(1))+'/'} target="_blank" rel="noopener noreferrer">{name}</a>
+                : name || 'Anonymous'}
+              {owner && <small>Listing owner</small>}
+            </div>
+            <strong>{formatMoney(amount, 'INR')}</strong>
+          </li>)}
+      </ol>
+      {rows.length > 3 && <button className="listing-link" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+        {expanded ? 'Show fewer' : 'Show all ' + rows.length}
+      </button>}
+    </>}
+  </section>;
+}
 
 function Gallery({ listing, photos }) {
   const [index,setIndex] = useState(0);
@@ -105,6 +133,7 @@ export function ListingDetails({ listing, modal=false, editOnLoad=false }) {
           </div>}
         </div>
         {!sections.length && !details.photos.length && owner && <p>Use Edit page to tell your story and add photos.</p>}
+        <Boosters rows={listing.boosters}/>
       </>}
     </div>
   </article>;

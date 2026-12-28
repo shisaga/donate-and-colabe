@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const server = createRequire(process.argv[1]);
 const path = server.resolve('razorpay');
 const orders = new Map();
+const refunds = new Map();
 class TestRazorpay {
   orders = {
     create: async data => {
@@ -16,6 +17,16 @@ class TestRazorpay {
     all: async () => ({ items: [] }),
   };
   payments = {
+    fetchMultipleRefund: async id => ({items: refunds.has(id) ? [refunds.get(id)] : []}),
+    refund: async (id, data) => {
+      if (refunds.has(id)) throw Error('duplicate provider refund');
+      const payment = await this.payments.fetch(id);
+      if (payment.amount !== data.amount || !data.receipt) throw Error('invalid refund');
+      const result = {id:'rfnd_'+id, payment_id:id, currency:'INR', amount:data.amount, status:'processed'};
+      refunds.set(id,result);
+      if (data.amount === 300) throw Error('Simulated lost response after refund');
+      return result;
+    },
     fetch: async id => {
       const order_id = 'order_' + id.slice(4,36);
       const {amount, currency} = orders.get(order_id);

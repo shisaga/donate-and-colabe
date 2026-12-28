@@ -47,12 +47,27 @@ async function run(){
     await page.getByText('Make cover',{exact:true}).click();
     for(let i=0;i<2;i++)await page.getByText('Continue →',{exact:true}).click();
     await page.getByText('List & review boost →').click();
+    const credit = page.getByLabel('Show my boost as');
+    assert.equal(await credit.inputValue(),'');
+    await credit.selectOption({label:'Tester'});
+    await page.getByText(/your public boost total/).waitFor();
     await page.getByText('Cancel',{exact:true}).click();
     const listing=await db.collection('listings').findOne({name:'Studio Rocket'});
     assert.equal(listing.showcase.photos.length,2);
     const url='/api/listings/'+listing.slug+'/details';
     const publicData=await (await page.request.get(origin+url)).json();
     assert.equal(publicData.listing.contactEmail,undefined);
+    assert.deepEqual(publicData.listing.boosters,[]);
+    const boost={listingId:listing.id,version:2,kind:'FAN',status:'SUCCESS',provider:'WALLET',
+      creditedAt:new Date(),backerName:'Private name'};
+    await db.collection('payments').insertMany([
+      {...boost,userId:'one',publicBooster:'@studio.fan',amount:50},
+      {...boost,userId:'two',amount:12},
+      {...boost,userId:'three',publicBooster:'Meera',amount:15},
+      {...boost,userId:'four',publicBooster:'Alex',amount:7},
+      {...boost,userId:'five',publicBooster:'Excluded',amount:300,status:'REFUNDED'},
+      {...boost,userId:'six',publicBooster:'Excluded',amount:300,provider:'MOCK'},
+    ]);
     assert.equal(publicData.listing.showcase.photos[0].caption,'Second photo');
     assert.equal((await (await page.request.get(origin+'/api/rankings')).json()).rankings[0].showcase,undefined);
     const patch=async(token,data)=> (await page.request.patch(origin+url,{headers:{authorization:'Bearer '+token},data})).status();
@@ -65,6 +80,12 @@ async function run(){
     await page.getByText('View details',{exact:true}).click();
     const modal=page.getByRole('dialog');
     await modal.getByText('How it works',{exact:true}).waitFor();
+    await modal.getByText('Who boosted',{exact:true}).waitFor();
+    assert.equal(await modal.getByText('Anonymous').count(),1);
+    assert.equal(await modal.getByRole('link',{name:'@studio.fan'}).getAttribute('href'),'https://www.instagram.com/studio.fan/');
+    await modal.getByText('Show all 4').click();
+    assert.equal(await modal.locator('.booster-board li').count(),4);
+    assert.doesNotMatch(await modal.innerText(),/Private name|Excluded/);
     await modal.getByRole('button',{name:'Next photo'}).click();
     assert.equal(await modal.locator('figcaption').innerText(),'Gold star sticker');
     if(process.env.PAGE_SHOTS)await page.screenshot({path:'.cache/detail-desktop.png'});
@@ -73,6 +94,7 @@ async function run(){
     await page.locator('.detail-name').first().click();
     await modal.getByText('Full page').click();
     await page.waitForURL(origin+'/p/'+listing.slug);
+    await page.getByText('Top booster',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Edit page'}).click();
     await page.locator('.listing-fields textarea').first().fill('Updated story');
     await page.getByText('Remove',{exact:true}).first().click();
@@ -89,6 +111,9 @@ async function run(){
       if(process.env.PAGE_SHOTS&&width===390)await page.screenshot({path:'.cache/detail-mobile.png',fullPage:true});
     }
     await page.goto(origin+'/dashboard');
+    await page.getByText('Remove & refund',{exact:true}).click();
+    await page.getByText('Confirm removal & refunds',{exact:true}).waitFor();
+    await page.getByText('Keep listing',{exact:true}).click();
     await page.getByText('Edit page & photos').click();
     await page.locator('.listing-fields').waitFor();
     const guest=await browser.newPage();

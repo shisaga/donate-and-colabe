@@ -57,6 +57,9 @@ function Row({ item, onDetails, mine, saved, onSave, onBoost, onCompete, onShare
         <h3>{item.slug && !item.example ? <button className="detail-name" aria-haspopup="dialog"
           onClick={()=>onDetails(item)}>{item.name}</button> : item.name}{item.verified && <BadgeCheck aria-label="Verified" size={18} fill="#63eff8"/>}</h3>
         <p>{[item.displayName !== item.name && item.displayName, item.tagline].filter(Boolean).join(' · ')}</p>
+        {item.topBooster && <button className="booster-chip" aria-haspopup="dialog" onClick={()=>onDetails(item)}>
+          <Crown size={15} fill="#ffdf38"/> Top booster · {item.topBooster.name || 'Anonymous'}{item.topBooster.owner && ' (owner)'}
+        </button>}
         <div className="meta">
           <b>{item.category}</b>
           {!item.example && <>
